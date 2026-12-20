@@ -1,0 +1,147 @@
+import json
+from unittest import TestCase
+from unittest.mock import Mock, patch
+from contextlib import nullcontext
+
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+from graph_qa import create_graph_qa_router
+
+
+def fixture():
+    aliases = {"v2": ("dataset", "MIntRec 2.0"), "v1": ("dataset", "MIntRec"),
+               "ood": ("dataset", "MIntRec2.0-OOD"), "bert": ("method", "BERT"),
+               "topic": ("topic", "多模态意图识别"), "problem": ("problem", "模态缺失")}
+
+    def link(owner, key, kind="uses", label="使用"):
+        return dict(id=owner + key, source=owner, target=key, kind=kind, label=label,
+                    proof=dict(id=owner, filename=owner + ".pdf", excerpt=label + aliases[key][1],
+                               chunk_id=owner + key, page_index=5, rects=[[.1, .1, .4, .2]]))
+
+    return dict(
+        papers=[dict(id=x, title=x, filename=x+".pdf") for x in ("CDPR", "AML", "CSV", "XYZ")],
+        edges=[dict(id="citation", kind="citation", **{"from": "AML", "to": "CDPR"},
+                    proof=dict(id="AML", filename="AML.pdf", chunk_id="ref", excerpt="CDPR", page_index=8))],
+        entities=[dict(id=k, kind=v[0], label=v[1]) for k, v in aliases.items()],
+        links=[link("CDPR", "v2"), link("AML", "v2"), link("AML", "ood"),
+               link("CSV", "v2", "mentions", "提及"), link("XYZ", "v1"),
+               link("CDPR", "bert"), link("AML", "bert", "compares", "基线对比"),
+               link("CDPR", "topic", "studies", "研究方向"), link("AML", "topic", "studies", "研究方向"),
+               link("CDPR", "problem", "addresses", "研究问题")],
+    )
+
+
+class GraphQaTests(TestCase):
+    def setUp(self):
+        self.factory = Mock()
+        self.factory.return_value = nullcontext()
+        # Never contact a model or modify the user's catalog.
+        self.data = fixture()
+        self.discover = self.enterContext(patch("graph_qa.discover", return_value=self.data))
+        self.complete = self.enterContext(patch("graph_qa.complete"))
+        app = FastAPI()
+        app.include_router(create_graph_qa_router(None, self.factory, lambda: "fixture"))
+        self.client = TestClient(app)
+
+    def ask(self, q, **kwargs):
+        response = self.client.post("/api/research/graph/ask", json={"question": q, **kwargs})
+        self.assertEqual(response.status_code, 200, response.text)
+        return response.json()
+
+    def test_scope_specific_versions_usages_and_mentions(self):
+        result = self.ask("哪些论文使用了MIntRec2.0数据集？", document_ids=["CDPR", "AML", "CSV", "XYZ"])
+        self.assertEqual(self.discover.call_args.args[1].document_ids, ["CDPR", "AML", "CSV", "XYZ"])
+        self.assertEqual(set(result["node_ids"]), {"CDPR", "AML", "v2"})
+        self.assertEqual(set(result["link_ids"]), {"CDPRv2", "AMLv2"})
+        self.assertEqual([s["citation_number"] for s in result["sources"]], [1, 2])
+        self.assertEqual(result["sources"][1]["rects"], [[.1, .1, .4, .2]])
+        self.assertIn("[2]", result["answer"])
+        self.assertIn("CSV", self.ask("哪些论文提到了 MIntRec 2.0")["answer"])
+        self.assertEqual(self.ask("使用 MIntRec2.0-OOD 的论文")["link_ids"], ["AMLood"])
+        self.assertFalse(self.ask("哪些论文使用了 MIntRec 3.0？", ai=True)["sources"])
+        self.factory.assert_not_called()
+
+    def test_focus_and_shared_queries(self):
+        self.assertEqual(self.ask("哪些论文引用了 CDPR？")["node_ids"], ["AML", "CDPR"])
+        self.assertFalse(self.ask("CDPR 引用了谁？")["sources"])
+        self.assertEqual(self.ask("这些论文用了哪些方法？", focus_id="v2")["link_ids"], ["CDPRv2", "CDPRbert"])
+        self.assertEqual(set(self.ask("有哪些共同研究方向？")["node_ids"]), {"AML", "CDPR", "topic"})
+        self.assertEqual(set(self.ask("有哪些共同研究方向？", focus_id="AML")["node_ids"]),
+                         {"AML", "CDPR", "topic"})
+        self.assertFalse(self.ask("论文有哪些局限？", focus_id="v2")["sources"])
+        self.assertFalse(self.ask("用了什么方法", focus_id="removed")["node_ids"])
+        self.assertEqual(self.ask("AML 对比了哪个基线？")["link_ids"], ["AMLbert"])
+
+    def test_pair_question_only_selects_shared_roles_and_verified_direct_edges(self):
+        result = self.ask("CDPR 和 AML 有什么关系？")
+        self.assertEqual(set(result["link_ids"]), {"citation", "CDPRv2", "AMLv2", "CDPRtopic", "AMLtopic"})
+        self.assertNotIn("BERT", result["answer"])
+        self.assertNotIn("OOD", result["answer"])
+        self.assertEqual(self.ask("XYZ 和 AML 的共同点？")["link_ids"], [])
+        edge = {"id": "pair1", "from": "CDPR", "to": "AML", "kind": "compares",
+                "details": ["直接比较"], "examples": [self.data["links"][0]["proof"]]}
+        self.data["edges"].append(edge)
+        self.assertNotIn("pair1", self.ask("这两篇有何关联？")["link_ids"])
+        edge["examples"].append(self.data["links"][1]["proof"])
+        verified = self.ask("这两篇有何关联？")
+        self.assertIn("pair1", verified["link_ids"])
+        self.assertIn("AI 提炼", verified["answer"])
+
+    def test_verified_cached_notes_only_highlight_real_nodes_and_edges(self):
+        proof = dict(id="AML", filename="AML.pdf", chunk_id="last", page_index=9,
+                     excerpt="Our data is limited to two domains.")
+        self.data["insights"] = {
+            "AML": [
+                dict(kind="limitation", text="数据只涉及两个领域。", proof=proof),
+                dict(kind="result", text="不应出现在局限中", proof=proof),
+            ],
+            "CDPR": [dict(kind="limitation", text="错误归属", proof=proof)],
+        }
+        result = self.ask("这些研究有哪些局限？", focus_id="v2")
+        self.assertEqual(result["link_ids"], ["AMLv2"])
+        self.assertEqual(set(result["node_ids"]), {"v2", "AML"})
+        self.assertIn("数据只涉及两个领域。 [2]", result["answer"])
+        self.assertNotIn("不应", result["answer"])
+        self.assertNotIn("错误归属", result["answer"])
+        note = self.ask("AML 的研究有哪些局限？")
+        self.assertEqual(note["node_ids"], ["AML"])
+        self.assertEqual(note["link_ids"], [])
+        self.assertEqual(note["sources"][0]["page_index"], 9)
+        self.assertEqual(self.ask("哪些论文使用了 Imaginary 数据集？")["link_ids"], [])
+
+    def test_ai_only_returns_cited_known_sources(self):
+        self.complete.return_value = json.dumps({"claims": [
+            {"text": "AML 使用了该数据集。", "evidence": [2]},
+            {"text": "可尝试扩展数据。", "evidence": [2], "hypothesis": True}]})
+        result = self.ask("哪些论文使用 MIntRec2.0", ai=True)
+        self.complete.assert_called_once()
+        self.assertNotIn("XYZ", self.complete.call_args.args[2][1]["content"])
+        self.assertEqual(result["mode"], "ai")
+        self.assertEqual(result["answer"].count("[1]"), 2)
+        self.assertIn("待验证", result["answer"])
+        self.assertEqual(result["node_ids"], ["AML", "v2"])
+        self.assertEqual(result["link_ids"], ["AMLv2"])
+        self.assertEqual([s["id"] for s in result["sources"]], ["AML"])
+
+    def test_bad_citations_and_provider_failure_use_local_results(self):
+        self.complete.side_effect = [
+            '{"claims":[{"text":"伪造依据","evidence":[99]}]}',
+            '{"claims":[{"text":"正确率高达 99.5%","evidence":[1]}]}',
+            RuntimeError("private-provider-error")]
+        for _ in range(3):
+            result = self.ask("比较 MIntRec 2.0 上的性能", ai=True)
+            self.assertEqual(result["mode"], "local")
+            self.assertIn("本地", result["warning"])
+            self.assertNotIn("private-provider-error", str(result))
+            self.assertNotIn("伪造依据", result["answer"])
+            self.assertIn("排名", result["answer"])
+
+    def test_empty_input_and_unavailable_sources(self):
+        self.assertEqual(self.client.post("/api/research/graph/ask", json={"question": " "}).status_code, 422)
+        self.data["links"][0]["proof"]["id"] = "unknown"
+        self.data["links"][1].pop("proof")
+        result = self.ask("使用 MIntRec 2.0 的论文", ai=True)
+        self.assertFalse(result["link_ids"])
+        self.assertEqual(result["mode"], "local")
+        self.factory.assert_not_called()

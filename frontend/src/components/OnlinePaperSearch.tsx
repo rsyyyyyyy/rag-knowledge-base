@@ -9,13 +9,14 @@ export interface OnlinePaperAttachment {
   sourceUrl: string;
 }
 
-export default function OnlinePaperSearch({ open, onClose, onAttach, onImport }: {
+export default function OnlinePaperSearch({ open, onClose, onAttach, onImport, initialQuery = '' }: {
+  initialQuery?: string;
   open: boolean;
   onClose: () => void;
   onAttach: (attachment: OnlinePaperAttachment) => void;
   onImport: () => void;
 }) {
-  const [query, setQuery] = useState('');
+  const [query, setQuery] = useState(initialQuery);
   const [papers, setPapers] = useState<OnlinePaper[] | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');

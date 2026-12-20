@@ -1,0 +1,8 @@
+.rd-muted { color: var(--rs-muted); }
+.rd-results {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(335px, 100%), 1fr));
+  gap: 14px;
+  overflow-wrap: anywhere;
+}
+

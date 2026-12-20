@@ -5,6 +5,7 @@ not a formal proof. Missing, ambiguous and unsupported evidence is not clickable
 """
 import hashlib
 import json
+from llm import thinking_options
 import re
 import unicodedata
 from decimal import Decimal
@@ -211,7 +212,7 @@ def ground_answer(answer, sources, question, client, model, expand=None, repair=
                     {'role':'user','content':json.dumps({'question': question, 'references': public,
                         'retry': '重新核验，严格逐字复制原文，无法确认就标记不支持。' if attempt else None}, ensure_ascii=False)},
                 ], response_format={'type':'json_object'}, max_tokens=4000,
-                temperature=0, extra_body={'thinking':{'type':'disabled'}},
+                temperature=0, extra_body=thinking_options(client, model),
             )
             tokens += response.usage.total_tokens if response.usage else 0
             try:

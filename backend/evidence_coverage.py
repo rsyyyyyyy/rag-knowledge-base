@@ -2,6 +2,7 @@
 from collections import defaultdict
 from dataclasses import dataclass
 import json
+from llm import thinking_options
 import logging
 from pathlib import PurePath
 import re
@@ -113,7 +114,7 @@ def review_evidence(client, model, question, items, passages_by_item):
             {'role': 'system', 'content': REVIEW_PROMPT},
             {'role': 'user', 'content': json.dumps(payload, ensure_ascii=False)},
         ], response_format={'type': 'json_object'}, max_tokens=6500, temperature=0,
-            timeout=20.0, extra_body={'thinking': {'type': 'disabled'}})
+            timeout=20.0, extra_body=thinking_options(client, model))
     except APIError as error:
         logger.warning('Coverage model unavailable: %s', type(error).__name__)
         return {}, 0, False

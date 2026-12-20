@@ -52,6 +52,22 @@ class ChatHistory:
             db.executemany("INSERT INTO chat_memory_search(rowid, question_terms, answer_terms) VALUES (?, ?, ?)",
                            [(key, index_text(q), index_text(a)) for key, q, a in rows])
 
+    def cited_pdf_name(self, doc_id: str, version_id: str) -> str | None:
+        """Only recover originals tied to this exact historical citation."""
+        self.initialize()
+        with self.catalog.connect() as db:
+            row = db.execute("""
+                SELECT json_extract(s.value, '$.filename')
+                FROM chat_turns t, json_each(t.sources) s
+                WHERE instr(t.sources, ?) > 0 AND s.type = 'object'
+                  AND json_extract(s.value, '$.id') = ?
+                  AND coalesce(json_extract(s.value, '$.version_id'),
+                               json_extract(s.value, '$.document_version_id')) = ?
+                  AND coalesce(json_extract(s.value, '$.document_version_id'), ?) = ?
+                ORDER BY t.id DESC LIMIT 1
+            """, (version_id, doc_id, version_id, version_id, version_id)).fetchone()
+        return row[0] if row and isinstance(row[0], str) else None
+
     def state(self, thread_id):
         if not thread_id:
             return {}

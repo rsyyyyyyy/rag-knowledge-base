@@ -1,4 +1,4 @@
-const API_BASE_URL = import.meta.env.DEV
+export const API_BASE_URL = import.meta.env.DEV
   ? '/api'
   : (import.meta.env.VITE_API_BASE_URL || 'http://localhost:8001/api');
 
@@ -288,6 +288,16 @@ export interface Source {
   sourceUrl?: string;
 }
 
+export function getSourcePdfVersion(source: Source) {
+  // Older citations sometimes only have document_version_id, also used for text documents.
+  return source.version_id || (/\.pdf$/i.test(source.filename) ? source.document_version_id : undefined);
+}
+
+export function getCitedSources(sources: Source[], answer: string) {
+  const cited = new Set(Array.from(answer.matchAll(/\[[^\]]+\]\([^)]*#evidence-(\d+)\)/g), match => Number(match[1])));
+  return sources.filter(source => !cited.size || source.citation_number === undefined || cited.has(source.citation_number));
+}
+
 export interface PaperMatch {
   relevance?: 'direct' | 'possible';
   document_id: string;
@@ -351,14 +361,14 @@ export const uploadDocument = async (file: File, folderId?: string, onProgress?:
         try {
           const data = JSON.parse(xhr.responseText);
           resolve(data);
-        } catch (error) {
+        } catch {
           reject(new Error('Failed to parse response'));
         }
       } else {
         try {
           const data = JSON.parse(xhr.responseText);
           reject(new Error(data?.detail || 'Failed to upload document'));
-        } catch (error) {
+        } catch {
           reject(new Error('Failed to upload document'));
         }
       }
@@ -929,15 +939,39 @@ export const toggleDocumentFavorite = async (docId: string, isFavorite: boolean)
 };
 
 // 文档智能总结
-export const generateDocumentSummary = async (docId: string): Promise<{ document_id: string; filename: string; summary: string; model_used: string; token_usage: number }> => {
-  const response = await fetch(`${API_BASE_URL}/documents/${encodeURIComponent(docId)}/summary`, {
-    method: 'POST',
-  });
+export interface DocumentSummary {
+  document_id: string;
+  version_id: string | null;
+  section_id: string | null;
+  section_title: string | null;
+  sampled: boolean;
+  summary: string;
+  model_used: string;
+  token_usage: number;
+}
 
-  if (!response.ok) {
-    const error = await response.json().catch(() => ({}));
-    throw new Error(error?.detail || 'Failed to generate document summary');
+export async function generateDocumentSummary(
+  docId: string, versionId?: string, sectionId?: string, generation?: string | null, signal?: AbortSignal,
+): Promise<DocumentSummary> {
+  const params = new URLSearchParams();
+  if (versionId) params.set('version_id', versionId);
+  if (sectionId) {
+    if (!generation || !versionId) throw new Error('章节索引尚未就绪，请重新打开论文。');
+    params.set('section_id', sectionId);
+    params.set('generation', generation);
   }
-
-  return response.json();
-};
+  const response = await fetch(`${API_BASE_URL}/documents/${encodeURIComponent(docId)}/summary?${params}`, {
+    method: 'POST', signal,
+  });
+  const data = await response.json().catch(() => null);
+  if (!response.ok) {
+    throw new Error(typeof data?.detail === 'string' ? data.detail :
+      response.status === 504 ? '模型响应超时，请稍后重试。' : '总结服务请求失败（HTTP ' + response.status + '）。');
+  }
+  if (data?.document_id !== docId || (data.section_id ?? '') !== (sectionId ?? '') ||
+      (versionId && data.version_id !== versionId)) {
+    throw new Error('摘要与当前文档或章节不匹配，请确认已重启新版后端并重新打开论文。');
+  }
+  if (typeof data.summary !== 'string' || !data.summary.trim()) throw new Error('模型未返回摘要，请重试。');
+  return data;
+}

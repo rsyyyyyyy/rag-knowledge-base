@@ -11,6 +11,7 @@ from document_reading import packs, render_source, SOURCE_LABEL
 from document_structure import STRUCTURE_VERSION
 from evidence_grounding import explicit_numbers, quote_span
 from knowledge_search import KnowledgeScope
+from model_completion import complete_with_usage
 from profile_store import ProfileStore
 
 
@@ -141,15 +142,10 @@ class DocumentProfiles:
             self.wake.wait(timeout=1)
 
     def _complete(self, client, messages, progress, max_tokens):
-        response = client.chat.completions.create(
-            model=self.model, messages=messages, response_format={"type": "json_object"},
-            max_tokens=max_tokens, temperature=0, extra_body={"thinking": {"type": "disabled"}},
-        )
+        text, tokens = complete_with_usage(client, self.model, messages, structured=True, output_limit=max_tokens)
         progress["model_calls"] += 1
-        progress["token_usage"] += response.usage.total_tokens if response.usage else 0
-        if not response.choices or response.choices[0].finish_reason == "length":
-            raise ValueError("模型输出为空或超出长度限制")
-        return response.choices[0].message.content
+        progress["token_usage"] += tokens
+        return text
 
     def _read_batch(self, client, batch, by_number, progress):
         numbers = list(dict.fromkeys(SOURCE_LABEL.findall(batch)))

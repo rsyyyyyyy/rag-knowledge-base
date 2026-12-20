@@ -1,5 +1,6 @@
 """Request-scoped read-only functions for literature question answering."""
 import json
+from llm import thinking_options
 import logging
 from time import perf_counter
 from typing import Annotated
@@ -232,7 +233,7 @@ def collect_tool_evidence(client, model, registry, question, queries):
                 model=model, messages=messages, tools=TOOL_SCHEMAS,
                 tool_choice='required' if rounds == 0 else ('none' if rounds == 3 else 'auto'),
                 temperature=0, max_tokens=768, timeout=10.0,
-                extra_body={'thinking': {'type': 'disabled'}},
+                extra_body=thinking_options(client, model),
             )
         except APIError as error:
             logger.warning('Literature tool selection failed: %s', type(error).__name__)

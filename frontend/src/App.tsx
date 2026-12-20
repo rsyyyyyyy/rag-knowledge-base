@@ -2,14 +2,20 @@ import React, { useState, useEffect, useLayoutEffect, useRef, useCallback } from
 import { renderAsync } from 'docx-preview';
 import { Icon } from '@iconify/react';
 import { Modal, Input, Select, Tooltip, Dropdown, message } from 'antd';
-import type { ChatThread, ChatTurn, DocumentOutlineItem, ModelOption, PdfAnnotation, Source } from './services/api';
+import type { ChatThread, ChatTurn, DocumentOutlineItem, DocumentViewResponse, PdfAnnotation, Source } from './services/api';
+import { ChatModelPicker } from './components/ChatModelPicker';
+import { useChatModels } from './components/useChatModels';
+import { getCitedSources, getSourcePdfVersion } from './services/api';
 import OnlinePaperSearch, { type OnlinePaperAttachment } from './components/OnlinePaperSearch';
 import ReferenceSources, { ReferencePanel, type ReferenceFile } from './components/ReferenceSources';
-import { chatStream, listChatThreads, createChatThread, getChatThread, renameChatThread, deleteChatThread, parseFileOnly, getDocumentFileUrl, getDocumentView, getDocumentOutline, getDocumentAnnotations, createDocumentAnnotation, deleteDocumentAnnotation, getAvailableModels, getDocuments, uploadDocument, reindexDocument, replaceDocument, getFolders, createFolder, renameFolder, deleteFolder, batchOperateDocuments, searchDocuments, updateDocumentAccess, toggleDocumentFavorite, generateDocumentSummary, enrichDocumentMetadata, updateDocumentMetadata } from './services/api';
+import { chatStream, listChatThreads, createChatThread, getChatThread, renameChatThread, deleteChatThread, parseFileOnly, getDocumentFileUrl, getDocumentView, getDocumentOutline, getDocumentAnnotations, createDocumentAnnotation, deleteDocumentAnnotation, getDocuments, uploadDocument, reindexDocument, replaceDocument, getFolders, createFolder, renameFolder, deleteFolder, batchOperateDocuments, searchDocuments, updateDocumentAccess, toggleDocumentFavorite, enrichDocumentMetadata, updateDocumentMetadata } from './services/api';
+import DocumentSummaryPanel, { type SummaryControls } from './components/DocumentSummaryPanel';
 import IngestionStatus, { isIngestionPending } from './components/IngestionStatus';
 import SectionReader from './components/SectionReader';
 import PaperProfile from './components/PaperProfile';
 import PaperDiscovery from './components/PaperDiscovery';
+import { NoteEditor } from './components/ResearchNotes';
+import type { Draft, Note } from './services/research';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { citationNumberFromHref, remarkCitationLinks } from './citationLinks';
@@ -17,15 +23,10 @@ import remend, { isWithinCodeBlock } from 'remend';
 import type { PdfNavigation, PdfPageJump } from './components/PdfReferencePreview';
 
 const PdfReferencePreview = React.lazy(() => import('./components/PdfReferencePreview'));
+const ResearchWorkspace = React.lazy(() => import('./components/ResearchWorkspace'));
+const VisualReading = React.lazy(() => import('./components/VisualReading'));
 const noPdfSources: Source[] = [];
 type PdfDirectoryItem = PdfPageJump & { level: number };
-const fallbackModels: ModelOption[] = [
-  { id: 'deepseek-flash', label: 'DeepSeek Flash', provider: 'deepseek', model: 'deepseek-flash', local: false, configured: true },
-  { id: 'qwen:qwen-plus', label: '通义千问 Plus', provider: 'qwen', model: 'qwen-plus', local: false, configured: false },
-  { id: 'moonshot:kimi', label: 'Kimi（Moonshot）', provider: 'moonshot', model: 'moonshot-v1-8k', local: false, configured: false },
-  { id: 'openai:gpt', label: 'OpenAI GPT', provider: 'openai', model: 'gpt-4o-mini', local: false, configured: false },
-  { id: 'ollama:local', label: '本地 Ollama', provider: 'ollama', model: 'qwen2.5:7b', local: true, configured: false },
-];
 type AnnotationHistoryEntry =
   | { type: 'create'; id: string }
   | { type: 'delete'; annotation: PdfAnnotation };
@@ -111,6 +112,11 @@ function App() {
 
 
   const [activeTab, setActiveTab] = useState('ask');
+  const [researchScope, setResearchScope] = useState<string[] | null>(null);
+  const [noteDraft, setNoteDraft] = useState<Draft | Note | null>(null);
+  const [notesRefresh, setNotesRefresh] = useState(0);
+  const [libraryRefresh, setLibraryRefresh] = useState(0);
+  const [onlineQuery, setOnlineQuery] = useState('');
   const [referenceFile, setReferenceFile] = useState<ReferenceFile | null>(null);
   const citationSelection = useRef(0);
   const [isDrawerOpen, setIsDrawerOpen] = useState(false);
@@ -124,11 +130,7 @@ function App() {
   const [historyLoading, setHistoryLoading] = useState(true);
   const [isLoading, setIsLoading] = useState(false);
   const [ragEnabled, setRagEnabled] = useState(true);
-  const [models, setModels] = useState<ModelOption[]>([]);
-  const [modelsLoading, setModelsLoading] = useState(true);
-  const [selectedModel, setSelectedModel] = useState<string | null>(() => {
-    try { return window.localStorage.getItem('rag-answer-model'); } catch { return null; }
-  });
+  const answerModels = useChatModels();
   const [isDarkMode, setIsDarkMode] = useState(false);
   const [chatAttachment, setChatAttachment] = useState<{
     filename: string; text: string; basis?: OnlinePaperAttachment['basis']; sourceUrl?: string; inLibrary?: boolean;
@@ -155,7 +157,7 @@ function App() {
   const [selectedDocument, setSelectedDocument] = useState<Document | null>(null);
   const [selectedFolder, setSelectedFolder] = useState<string | null>(null);
   const [currentFolderPath, setCurrentFolderPath] = useState<string[]>([]); // 面包屑路径
-  const [documentView, setDocumentView] = useState<any | null>(null);
+  const [documentView, setDocumentView] = useState<DocumentViewResponse | null>(null);
   const [documentViewLoading, setDocumentViewLoading] = useState(false);
   const [documentViewError, setDocumentViewError] = useState('');
   const [summaryWidth, setSummaryWidth] = useState(20);
@@ -167,7 +169,7 @@ function App() {
   const outlineRequest = useRef(0);
   const [annotations, setAnnotations] = useState<PdfAnnotation[]>([]);
   const annotationsRequest = useRef(0);
-  const [viewerPanel, setViewerPanel] = useState<'summary' | 'annotations' | 'sections' | 'profile'>('summary');
+  const [viewerPanel, setViewerPanel] = useState<'summary' | 'annotations' | 'sections' | 'profile' | 'visual'>('summary');
   const [sectionEvidence, setSectionEvidence] = useState<Source[]>([]);
   const [sectionSelectionId, setSectionSelectionId] = useState(0);
   const selectSectionPassage = useCallback((source: Source) => {
@@ -192,9 +194,8 @@ function App() {
           title: `第 ${pageIndex + 1} 页`, level: 0, pageIndex,
         }));
   // 智能总结状态
-  const [summary, setSummary] = useState<string | null>(null);
-  const [summaryLoading, setSummaryLoading] = useState<boolean>(false);
-  const [summaryError, setSummaryError] = useState<string | null>(null);
+  const summaryPanel = useRef<SummaryControls>(null);
+  const [readingSection, setReadingSection] = useState('');
   const [isFolderModalOpen, setIsFolderModalOpen] = useState(false);
   const [newFolderName, setNewFolderName] = useState('');
   const [isCreatingUploadFolder, setIsCreatingUploadFolder] = useState(false);
@@ -245,20 +246,6 @@ function App() {
   const dropZoneRef = useRef<HTMLDivElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
-  useEffect(() => {
-    let active = true;
-    const apply = (list: ModelOption[]) => {
-      if (!active) return;
-      const options = list.length ? list : fallbackModels;
-      setModels(options);
-      const configured = options.find(item => item.configured) ?? options[0];
-      setSelectedModel(previous => previous && options.some(item => item.id === previous && item.configured)
-        ? previous : configured?.id ?? null);
-      setModelsLoading(false);
-    };
-    void getAvailableModels().then(apply).catch(() => apply(fallbackModels));
-    return () => { active = false; };
-  }, []);
 
   // 加载文档列表
   useEffect(() => {
@@ -374,26 +361,10 @@ function App() {
     loadFolders();
   }, []);
 
-  // 生成智能总结
-  const generateSummary = async () => {
-    if (!selectedDocument) {
-      message.warning('请先选择一个文档');
-      return;
-    }
-
-    setSummaryLoading(true);
-    setSummaryError(null);
-    try {
-      const response = await generateDocumentSummary(selectedDocument.id);
-      setSummary(response.summary);
-      message.success('文档总结生成成功');
-    } catch (error) {
-      setSummaryError('生成总结失败，请重试');
-      message.error(`生成总结失败：${error instanceof Error ? error.message : '未知错误'}`);
-      console.error('Failed to generate summary:', error);
-    } finally {
-      setSummaryLoading(false);
-    }
+  const openSummary = (sectionId = '') => {
+    setViewerPanel('summary');
+    if (sectionId) setReadingSection(sectionId);
+    summaryPanel.current?.open(sectionId);
   };
 
   // 创建文件夹
@@ -1086,10 +1057,12 @@ function App() {
   }, [isDarkMode]);
 
   const handleTabSwitch = (tab: string) => {
+    if (tab === 'research') setResearchScope(previous => previous ?? []);
     setActiveTab(tab);
   };
 
   const toggleDrawer = () => {
+    if (isDrawerOpen && activeTab === 'research') setLibraryRefresh(value => value + 1);
     setIsDrawerOpen(!isDrawerOpen);
   };
 
@@ -1120,9 +1093,7 @@ function App() {
         if (outlineId === outlineRequest.current) setOutlineItems([]);
       });
     }
-    // 清空之前的总结状态
-    setSummary(null);
-    setSummaryError(null);
+    setReadingSection('');
     void updateDocumentAccess(doc.id).then(getDocuments).then(docs => {
       if (request !== documentViewRequest.current) return;
       setDocuments(docs);
@@ -1312,6 +1283,11 @@ function App() {
   const sendQuestion = async (text: string) => {
     const question = text.trim();
     if (!question || isLoading || historyLoading || chatInFlightRef.current) return;
+    if (!answerModels.current) {
+      setInputValue(text);
+      answerModels.open();
+      return;
+    }
 
     chatInFlightRef.current = true;
     followChatRef.current = true;
@@ -1365,7 +1341,7 @@ function App() {
         () => setMessages(previous => previous.map(reply =>
           reply.id === replyId ? { ...reply, verifyingCitations: true } : reply
         )),
-        selectedModel ?? undefined,
+        answerModels.current.id,
       );
     } catch (error) {
       const detail = error instanceof Error ? error.message : '问答请求失败，请稍后重试。';
@@ -1512,7 +1488,7 @@ function App() {
   };
 
   return (
-    <div className={`flex flex-col bg-gray-50 text-slate-900 transition-colors duration-300 dark:bg-slate-950 dark:text-slate-100 ${activeTab === 'ask' ? 'h-dvh overflow-hidden' : 'min-h-screen'}`}>
+    <div className={`flex flex-col bg-gray-50 text-slate-900 transition-colors duration-300 dark:bg-slate-950 dark:text-slate-100 ${activeTab !== 'knowledge' ? 'h-dvh overflow-hidden' : 'min-h-screen'}`}>
       {/* 顶栏：技术感知与状态 */}
       <header className="h-16 shrink-0 border-b border-gray-200 dark:border-slate-800 flex items-center justify-between px-6 bg-white dark:bg-slate-900 z-50 shadow-sm sticky top-0">
         <div className="flex items-center space-x-4">
@@ -1564,6 +1540,12 @@ function App() {
               >
                 <Icon icon="solar:database-bold-duotone" className={activeTab === 'knowledge' ? 'text-brand-600 dark:text-brand-400' : ''} />
                 <span className="font-medium">知识库</span>
+              </button>
+              <button type="button" aria-current={activeTab === 'research' ? 'page' : undefined}
+                className={`w-full flex items-center space-x-3 px-3 py-2.5 rounded-lg transition-all ${activeTab === 'research' ? 'bg-brand-100 dark:bg-brand-900/30 text-brand-600 dark:text-brand-400' : 'text-gray-600 dark:text-slate-400 hover:bg-gray-100 dark:hover:bg-slate-800'}`}
+                onClick={() => handleTabSwitch('research')}>
+                <Icon icon="solar:widget-4-bold-duotone" />
+                <span className="font-medium">科研工作台</span>
               </button>
             </div>
 
@@ -1658,6 +1640,18 @@ function App() {
 
         {/* 中间：主内容区 (Main Stage) */}
         <main className={`relative flex min-h-0 min-w-0 flex-1 flex-col bg-white dark:bg-slate-950 ${activeTab === 'ask' && referenceFile ? 'overflow-hidden md:flex-row' : ''}`}>
+          {/* Keep unsaved drafts when switching back to the chat or library. */}
+          {researchScope && (
+            <div className={activeTab === 'research' ? 'flex min-h-0 min-w-0 flex-1' : 'hidden'}>
+              <React.Suspense fallback={<p className="p-6" role="status">正在加载科研工作台…</p>}>
+                <ResearchWorkspace active={activeTab === 'research'} scope={researchScope}
+                  onOpen={doc => void openDocumentInViewer(doc)}
+                  onEdit={setNoteDraft} notesRefresh={notesRefresh} libraryRefresh={libraryRefresh}
+                  onLibrary={() => setActiveTab('knowledge')}
+                  onSearchOnline={query => { setOnlineQuery(query); setOnlinePaperSearchOpen(true); }} />
+              </React.Suspense>
+            </div>
+          )}
           {/* 场景1：智能问答 Area */}
           {activeTab === 'ask' && (
             <div className="flex min-h-0 min-w-0 flex-1 flex-col">
@@ -1729,9 +1723,15 @@ function App() {
                                       title={`${source.filename}${location}`}
                                       onClick={event => {
                                         event.preventDefault();
+                                        const versionId = getSourcePdfVersion(source);
+                                        const related = versionId && source.id !== 'attachment'
+                                          ? getCitedSources(message.sources ?? [], message.content).filter(item =>
+                                            item.id === source.id && getSourcePdfVersion(item) === versionId)
+                                          : [source];
                                         setReferenceFile({
-                                          id: source.id, filename: source.filename, versionId: source.version_id,
-                                          selectionId: ++citationSelection.current, sources: [source],
+                                          id: source.id, filename: source.filename, versionId,
+                                          selectionId: ++citationSelection.current, focusedCitation: number,
+                                          sources: related.includes(source) ? related : [source],
                                         });
                                       }}>{number}</a>;
                                   },
@@ -1751,6 +1751,13 @@ function App() {
                         {message.role === 'assistant' && !!message.sources?.length && (
                           <ReferenceSources sources={message.sources} answer={message.content}
                             onSelect={file => setReferenceFile({ ...file, selectionId: ++citationSelection.current })} />
+                        )}
+                        {message.role === 'assistant' && message.complete && message.sources && presentAnswer(message.content) && (
+                          <button type="button" className="flex items-center gap-1 text-xs text-brand-600 hover:underline dark:text-brand-300"
+                            onClick={() => setNoteDraft({ title: messages[index - 1]?.content.split('\n')[0] || '问答摘录',
+                              body: presentAnswer(message.content), kind: 'answer', sources: message.sources ?? [] })}>
+                            <Icon icon="solar:notebook-linear" /> 存入笔记
+                          </button>
                         )}
                       </div>
                       {message.role === 'user' && (
@@ -1846,36 +1853,13 @@ function App() {
                         <Tooltip title="联网找论文" trigger={['hover', 'focus']}>
                           <button type="button" aria-label="联网找论文" disabled={isLoading}
                             className="grid size-8 shrink-0 place-items-center rounded-full text-lg text-slate-500 transition-colors hover:bg-slate-100 hover:text-slate-900 disabled:opacity-50 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-white"
-                            onClick={() => setOnlinePaperSearchOpen(true)}>
+                            onClick={() => { setOnlineQuery(''); setOnlinePaperSearchOpen(true); }}>
                             <Icon icon="solar:global-line-duotone" aria-hidden="true" />
                           </button>
                         </Tooltip>
                       </div>
-                      <div className="ml-auto flex min-w-0 items-center gap-1.5">
-                        <Select
-                          size="small"
-                          variant="borderless"
-                          value={selectedModel ?? undefined}
-                          onChange={value => {
-                            const target = models.find(item => item.id === value);
-                            if (!target?.configured) {
-                              message.warning(`${target?.label ?? '该模型'}尚未配置，请先设置对应的 API 密钥或启动本地服务。`);
-                              return;
-                            }
-                            setSelectedModel(value);
-                            try { window.localStorage.setItem('rag-answer-model', value); } catch { /* ignore */ }
-                          }}
-                          options={models.map(model => ({
-                            value: model.id,
-                            label: `${model.label}${model.configured ? '' : '（需配置）'}`,
-                          }))}
-                          placeholder={modelsLoading ? '加载模型…' : '选择模型'}
-                          notFoundContent={modelsLoading ? '加载中…' : '暂无模型'}
-                          loading={modelsLoading}
-                          popupMatchSelectWidth={false}
-                          style={{ minWidth: 120, maxWidth: 190 }}
-                          title="回答模型；路由与引用核验使用默认模型"
-                        />
+                      <div className="ml-auto flex min-w-0 flex-wrap items-center justify-end gap-1.5">
+                        <ChatModelPicker control={answerModels} disabled={isLoading || historyLoading} />
                         <Tooltip title={ragEnabled ? '关闭知识库检索' : '开启知识库检索'} trigger={['hover', 'focus']}>
                           <button type="button" aria-label="知识库检索" aria-pressed={ragEnabled}
                             className={`flex h-8 shrink-0 items-center gap-1 rounded-full border px-2 text-xs font-medium transition-colors ${ragEnabled
@@ -1896,9 +1880,6 @@ function App() {
                     </div>
                   </div>
 
-                  <OnlinePaperSearch open={onlinePaperSearchOpen} onClose={() => setOnlinePaperSearchOpen(false)}
-                    onAttach={setChatAttachment}
-                    onImport={() => { void getDocuments().then(setDocuments).catch(() => {}); }} />
                   {/* 附件选择弹窗 */}
                   <Modal
                     title="选择附件用途"
@@ -2169,6 +2150,10 @@ function App() {
                         <div className="flex items-center space-x-2">
                           {selectedDocuments.length > 0 && (
                             <>
+                              <button type="button" className="text-sm font-medium text-brand-600 hover:underline"
+                                onClick={() => { setResearchScope([...selectedDocuments]); setActiveTab('research'); }}>
+                                加入工作台
+                              </button>
                               <button
                                 className="text-brand-600 hover:text-brand-700 transition-colors"
                                 onClick={() => {
@@ -2512,9 +2497,23 @@ function App() {
 
       </div>
 
-      {/* 全屏文档预览 */}
+      <OnlinePaperSearch key={onlineQuery} initialQuery={onlineQuery}
+        open={onlinePaperSearchOpen} onClose={() => setOnlinePaperSearchOpen(false)}
+        onAttach={attachment => { setChatAttachment(attachment); setActiveTab('ask'); }}
+        onImport={() => {
+          setLibraryRefresh(value => value + 1);
+          void getDocuments().then(setDocuments).catch(() => {});
+        }} />
+      {noteDraft && <NoteEditor draft={noteDraft} onClose={() => setNoteDraft(null)}
+        onSaved={() => {
+          setNoteDraft(null);
+          setNotesRefresh(value => value + 1);
+          message.success('已保存到科研工作台的「科研笔记」');
+        }} />}
+
+      {/* 全屏预览覆盖应用内容，保留上层给 Ant Design 的弹窗、确认框和消息（起始层级 1000）。 */}
       {isDrawerOpen && selectedDocument && (
-        <div className="fixed inset-0 bg-white dark:bg-slate-900 z-[9999] flex flex-col">
+        <div className="fixed inset-0 bg-white dark:bg-slate-900 z-[900] flex flex-col">
           {/* 顶部导航栏 */}
           <div className="p-3 border-b border-gray-200 dark:border-slate-800 flex items-center justify-between bg-gray-50 dark:bg-slate-800">
             <div className="flex items-center space-x-3">
@@ -2547,11 +2546,9 @@ function App() {
               </button>
               <button
                 className="px-3 py-1.5 bg-brand-600 text-white rounded-lg text-xs font-bold flex items-center space-x-1 transition-all hover:shadow-md hover:bg-brand-700"
-                onClick={() => {
-                  setViewerPanel('summary');
-                  generateSummary();
-                }}
-                title="智能总结"
+                disabled={documentViewLoading || !documentView}
+                onClick={() => openSummary()}
+                title="智能总结全文"
               >
                 <Icon icon="solar:document-text-bold" className="text-sm" />
                 <span>智能总结</span>
@@ -2596,7 +2593,7 @@ function App() {
                   ) : <p className="px-3 py-4 text-xs text-gray-500">{documentViewError ? '目录暂时无法加载' : '正在读取 PDF 目录…'}</p>
                 ) : documentView?.directory && documentView.directory.length > 0 ? (
                   <div className="space-y-1">
-                    {documentView.directory.map((item: any, index: number) => (
+                    {documentView.directory.map((item, index) => (
                       <div
                         key={item.id || index}
                         className={`px-3 py-2 rounded-lg hover:bg-gray-200 dark:hover:bg-slate-800 text-sm text-gray-700 dark:text-gray-300 cursor-pointer transition-colors ${index === 0 ? 'bg-brand-100 dark:bg-brand-900/30 text-brand-600 dark:text-brand-400 font-medium' : ''}`}
@@ -2662,7 +2659,7 @@ function App() {
                         <React.Suspense fallback={<p role="status">正在加载 PDF 阅读器…</p>}>
                           <PdfReferencePreview key={selectedDocument.id}
                             url={getDocumentFileUrl(selectedDocument.id, activePdfVersionId)}
-                            sources={viewerPanel === 'sections' || viewerPanel === 'profile' ? sectionEvidence : noPdfSources}
+                            sources={viewerPanel === 'sections' || viewerPanel === 'profile' || viewerPanel === 'visual' ? sectionEvidence : noPdfSources}
                             selectionId={sectionSelectionId} onError={handlePdfPreviewError}
                             onNavigation={setPdfNavigation} pageJump={pdfPageJump}
                             annotations={visibleAnnotations}
@@ -2694,7 +2691,7 @@ function App() {
                           {documentView?.content && documentView?.directory ? (
                             documentView.content.split('\n').map((line: string, index: number) => {
                               // 查找当前行是否是目录项
-                              const directoryItem = documentView.directory.find((item: any) => {
+                              const directoryItem = documentView.directory?.find(item => {
                                 // 对于TXT文件，目录项的ID是section-行号
                                 return item.id === `section-${index}`;
                               });
@@ -2780,6 +2777,14 @@ function App() {
               <div className="border-b border-gray-200 p-3 dark:border-slate-800">
                 <div className="flex flex-wrap items-center gap-1">
                   {documentView?.view_type === 'pdf' && activePdfVersionId && (
+                    <button type="button" onClick={() => { if (viewerPanel !== 'visual') setSectionEvidence([]); setViewerPanel('visual'); }}
+                      className={`rounded-md px-2 py-1 text-xs font-medium transition-colors ${viewerPanel === 'visual'
+                        ? 'bg-brand-100 text-brand-700 dark:bg-brand-900/30 dark:text-brand-300'
+                        : 'text-brand-600 hover:bg-brand-50 dark:text-brand-300 dark:hover:bg-slate-800'}`}>
+                      图表与公式
+                    </button>
+                  )}
+                  {documentView?.view_type === 'pdf' && activePdfVersionId && (
                     <button type="button" onClick={() => setViewerPanel('profile')}
                       className={`rounded-md px-2 py-1 text-xs font-medium transition-colors ${viewerPanel === 'profile'
                         ? 'bg-brand-100 text-brand-700 dark:bg-brand-900/30 dark:text-brand-300'
@@ -2817,13 +2822,31 @@ function App() {
                 {pdfNavigation && <p className="mt-2 text-xs text-gray-500 dark:text-gray-400">PDF 原文 · 共 {pdfNavigation.totalPages} 页</p>}
               </div>
               <div className="p-4">
-                {viewerPanel === 'profile' && activePdfVersionId ? (
+                {documentView && !documentViewLoading && (
+                  <div hidden={viewerPanel !== 'summary'}>
+                    <DocumentSummaryPanel key={selectedDocument.id + (activePdfVersionId ?? '')}
+                      ref={summaryPanel} documentId={selectedDocument.id} versionId={activePdfVersionId}
+                      onRead={id => { setReadingSection(id); setViewerPanel('sections'); }} />
+                  </div>
+                )}
+                {viewerPanel === 'visual' && activePdfVersionId ? (
+                  <React.Suspense fallback={<p role="status">正在加载图表解读…</p>}>
+                    <VisualReading key={selectedDocument.id + activePdfVersionId}
+                      documentId={selectedDocument.id} versionId={activePdfVersionId}
+                      onPreview={selectSectionPassage} onSaveNote={(body, sources) => setNoteDraft({
+                        kind: 'visual', title: '图表解读 · ' + selectedDocument.metadata.filename,
+                        body, sources,
+                      })} />
+                  </React.Suspense>
+                ) : viewerPanel === 'profile' && activePdfVersionId ? (
                   <PaperProfile key={selectedDocument.id + activePdfVersionId}
                     documentId={selectedDocument.id} versionId={activePdfVersionId}
+                    onSummarize={openSummary}
                     onSelectPassage={selectSectionPassage} />
                 ) : viewerPanel === 'sections' && activePdfVersionId ? (
                   <SectionReader key={selectedDocument.id + activePdfVersionId}
                     documentId={selectedDocument.id} versionId={activePdfVersionId}
+                    initialSection={readingSection} onSummarize={openSummary}
                     onSelectPassage={selectSectionPassage} />
                 ) : viewerPanel === 'annotations' ? (
                   visibleAnnotations.length === 0 ? (
@@ -2855,31 +2878,19 @@ function App() {
                           {annotation.note && (
                             <p className="mt-1 whitespace-pre-wrap text-gray-700 dark:text-slate-300">{annotation.note}</p>
                           )}
+                          <button type="button" className="mt-2 text-brand-600 hover:underline dark:text-brand-300"
+                            onClick={() => setNoteDraft({
+                              kind: 'annotation', title: '第 ' + (annotation.page_index + 1) + ' 页 · ' + selectedDocument.metadata.filename,
+                              body: '> ' + (annotation.quote || '原文标注').replace(/\n/g, '\n> ') + ' [1](#evidence-1)\n\n' + annotation.note,
+                              sources: [{ id: annotation.document_id, filename: selectedDocument.metadata.filename,
+                                excerpt: annotation.quote, version_id: annotation.version_id, page_index: annotation.page_index,
+                                rects: annotation.rects, citation_number: 1, citation_precision: 'quote' }],
+                            })}>添加批注并存入笔记</button>
                         </div>
                       ))}
                     </div>
                   )
-                ) : summaryLoading ? (
-                  <div className="flex items-center justify-center py-8">
-                    <div className="animate-spin rounded-full h-8 w-8 border-t-2 border-b-2 border-brand-600 mr-2"></div>
-                    <span className="text-sm text-gray-500">生成中...</span>
-                  </div>
-                ) : summaryError ? (
-                  <div className="text-red-500 text-sm mb-4">
-                    {summaryError}
-                  </div>
-                ) : summary ? (
-                  <div className="text-sm text-gray-700 dark:text-gray-300 space-y-2">
-                    {summary.split('\n').map((line, index) => (
-                      <p key={index}>{line}</p>
-                    ))}
-                  </div>
-                ) : (
-                  <div className="text-center py-8">
-                    <Icon icon="solar:document-text-bold" className="text-gray-400 text-3xl mb-2 mx-auto" />
-                    <p className="text-sm text-gray-500">点击上方"智能总结"按钮生成文档摘要</p>
-                  </div>
-                )}
+                ) : null}
               </div>
             </div>
           </div>

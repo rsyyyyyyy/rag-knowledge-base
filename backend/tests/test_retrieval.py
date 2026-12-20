@@ -149,6 +149,17 @@ class RetrievalIntegrationTest(TestCase):
             usage=SimpleNamespace(total_tokens=12),
         )
 
+        # A configured answer provider must also handle RAG planning without a second API key.
+        alternate = SimpleNamespace(model="other-chat", label="Other", provider="custom", extra_body=None)
+        with patch("app.resolve_model", return_value=alternate), patch("app.client_for") as factory, patch(
+            "app.get_deepseek_client", side_effect=AssertionError("unexpected provider")
+        ), patch("app.plan_question", return_value=(QuestionPlan(route="general"), 0)) as plan_call:
+            factory.return_value.chat.completions.create.return_value = completion
+            result = checked(client.post("/api/chat", json={"question": "你好", "model": "other-chat"}))
+            self.assertEqual(plan_call.call_args.args[1], "other-chat")
+            self.assertEqual(result["model_used"], "other-chat")
+            self.assertNotIn("extra_body", factory.return_value.chat.completions.create.call_args.kwargs)
+
         def ask(question, route, *, scope=None, folders=(), names=(), count=False, stream=False, reference="explicit", indices=()):
             payload = {"question": question, **(scope or {})}
             plan = QuestionPlan(route=route, folder_names=list(folders), document_names=list(names), count_only=count,
@@ -477,3 +488,40 @@ class RetrievalIntegrationTest(TestCase):
         self.assertIn("41 hours", evidence["excerpt"])
         response = client.get(f"/api/documents/{aurora}/file", params={"version_id": hashlib.sha256(original).hexdigest()})
         self.assertEqual(response.content, original)
+
+        # The live application must mount the same routes tested by the individual routers.
+        checked(client.post("/api/research/synthesize", json={}), 422)
+        checked(client.post("/api/research/export", json={}), 422)
+        checked(client.post("/api/research/discovery", json={"mode": "graph"}))
+        checked(client.post("/api/research/discovery", json={"mode": "recommendations"}))
+        checked(client.get("/api/research/notes"))
+        checked(client.get(f"/api/documents/{aurora}/visual", params={
+            "version_id": hashlib.sha256(original).hexdigest(),
+        }))
+        self.check_archived_pdf(client)
+
+    def check_archived_pdf(self, client):
+        import app
+        doc_id = "historical-paper"
+        content = make_pdf("This cited version is no longer in the catalog.")
+        version = hashlib.sha256(content).hexdigest()
+        original = app.UPLOADS_DIR / (version + ".pdf")
+        original.write_bytes(content)
+        url = f"/api/documents/{doc_id}/file"
+        params = {"version_id": version}
+        self.assertEqual(client.get(url, params=params).status_code, 404)
+        source = {"filename": "original.pdf", "id": doc_id, "version_id": version,
+                  "document_version_id": version, "page_index": 0, "excerpt": "This cited version"}
+        thread = app.chat_history.create()
+        app.chat_history.append(thread, "test", "answer", None, [source], {}, "evidence", True)
+        self.assertEqual(client.get(url, params=params).content, content)
+        self.assertEqual(client.get(url).status_code, 404)
+        self.assertEqual(client.get("/api/documents/unrelated/file", params=params).status_code, 404)
+        self.assertNotIn(doc_id, {d["id"] for d in client.get("/api/documents").json()["documents"]})
+        note = client.post("/api/research/notes", json={
+            "title": "读书笔记", "kind": "answer", "body": "方法 [1](#evidence-1)", "sources": [source],
+        })
+        self.assertEqual(note.status_code, 201)
+        self.assertEqual(note.json()["sources"][0]["version_id"], version)
+        original.write_bytes(make_pdf("An unrelated file."))
+        self.assertEqual(client.get(url, params=params).status_code, 404)

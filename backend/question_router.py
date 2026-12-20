@@ -1,4 +1,5 @@
 import json
+from llm import thinking_options
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -89,7 +90,7 @@ def plan_question(client, model, question, history=None, catalog=None):
         response_format={"type": "json_object"},
         max_tokens=1300 if history else 1100,
         temperature=0,
-        extra_body={"thinking": {"type": "disabled"}},
+        extra_body=thinking_options(client, model),
     )
     content = response.choices[0].message.content if response.choices else None
     return QuestionPlan.model_validate_json(content or ""), response.usage.total_tokens if response.usage else 0

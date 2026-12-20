@@ -30,8 +30,8 @@ function Note({ note, onSelect }: { note: ProfileNote; onSelect: (source: Source
 }
 
 export default function PaperProfile({
-  documentId, versionId, onSelectPassage,
-}: { documentId: string; versionId: string; onSelectPassage: (source: Source) => void }) {
+  documentId, versionId, onSelectPassage, onSummarize,
+}: { documentId: string; versionId: string; onSelectPassage: (source: Source) => void; onSummarize: (id: string) => void }) {
   const [response, setResponse] = useState<ProfileResponse | null>(null);
   const [error, setError] = useState('');
   const [revision, setRevision] = useState(0);
@@ -87,7 +87,7 @@ export default function PaperProfile({
   return (
     <section className="space-y-5" aria-label="文献卡片与章节摘要">
       <div className="flex items-center justify-between gap-2">
-        <h3 className="text-sm font-semibold text-gray-900 dark:text-gray-100">文献卡片</h3>
+        <h3 className="text-sm font-semibold text-gray-900 dark:text-gray-100">文献卡片 · 全文要点</h3>
         <button type="button" onClick={() => void generate()} disabled={busy || response?.state === 'not_ready'}
           className="rounded-lg bg-brand-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-brand-700 disabled:opacity-50">
           {busy ? '生成中' : artifact ? '重新生成' : response?.state === 'failed' ? '重试' : '生成'}
@@ -130,6 +130,8 @@ export default function PaperProfile({
                 {'　'.repeat(Math.min(4, Math.max(0, item.level - 1)))}{item.title}
               </option>)}
             </select>
+            {section && <button type="button" onClick={() => onSummarize(section.id)}
+              className="text-sm font-medium text-brand-600 hover:underline">AI 总结本章任务与做法</button>}
             {section?.note_ids.map(id => {
               const note = notes.get(id);
               return note ? <Note key={id} note={note} onSelect={onSelectPassage} /> : null;

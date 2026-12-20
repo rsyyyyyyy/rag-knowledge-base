@@ -58,6 +58,17 @@ class IngestStore:
         with self.transaction() as db:
             initialize_structure(db)
             initialize_profiles(db)
+            db.execute("""
+                CREATE TABLE IF NOT EXISTS graph_insights (
+                    origin TEXT NOT NULL, peer TEXT NOT NULL, kind TEXT NOT NULL, payload TEXT NOT NULL,
+                    PRIMARY KEY (origin, peer, kind)
+                )""")
+            db.execute("""CREATE TRIGGER IF NOT EXISTS graph_generation_deleted AFTER DELETE ON active_indexes
+                BEGIN DELETE FROM graph_insights WHERE origin = OLD.generation OR peer = OLD.generation; END;""")
+            db.execute("""CREATE TRIGGER IF NOT EXISTS graph_generation_updated AFTER UPDATE OF generation ON active_indexes
+                WHEN NEW.generation != OLD.generation
+                BEGIN DELETE FROM graph_insights WHERE origin = OLD.generation OR peer = OLD.generation; END;
+            """)
 
     def _initialize_fts(self):
         with self.transaction() as db:

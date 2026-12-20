@@ -5,10 +5,12 @@ import type { DocumentStructure, SectionReading, Source } from '../services/api'
 interface Props {
   documentId: string;
   versionId: string;
+  initialSection: string;
+  onSummarize: (id: string) => void;
   onSelectPassage: (source: Source) => void;
 }
 
-export default function SectionReader({ documentId, versionId, onSelectPassage }: Props) {
+export default function SectionReader({ documentId, versionId, initialSection, onSummarize, onSelectPassage }: Props) {
   const [structure, setStructure] = useState<DocumentStructure | null>(null);
   const [selected, setSelected] = useState('');
   const [reading, setReading] = useState<SectionReading | null>(null);
@@ -27,7 +29,7 @@ export default function SectionReader({ documentId, versionId, onSelectPassage }
     void getDocumentSections(documentId, versionId, controller.signal).then(data => {
       if (controller.signal.aborted) return;
       setStructure(data);
-      setSelected(data.sections[0]?.id ?? '');
+      setSelected(data.sections.find(item => item.id === initialSection)?.id ?? data.sections[0]?.id ?? '');
       if (!data.sections.length) setLoading(false);
     }).catch(reason => {
       if (controller.signal.aborted) return;
@@ -35,7 +37,7 @@ export default function SectionReader({ documentId, versionId, onSelectPassage }
       setLoading(false);
     });
     return () => controller.abort();
-  }, [documentId, versionId, reload]);
+  }, [documentId, versionId, initialSection, reload]);
 
   useEffect(() => {
     if (!selected || !structure?.generation) return;
@@ -83,6 +85,7 @@ export default function SectionReader({ documentId, versionId, onSelectPassage }
 
   return (
     <section className="space-y-4" aria-label="章节原文">
+      <p className="text-xs leading-5 text-gray-500">按章节阅读提取出的原文。点击段落可在 PDF 中定位并高亮。</p>
       {structure && structure.sections.length > 0 && (
         <label className="block text-sm text-gray-700 dark:text-gray-200">
           章节
@@ -95,6 +98,10 @@ export default function SectionReader({ documentId, versionId, onSelectPassage }
             ))}
           </select>
         </label>
+      )}
+      {reading && reading.section_id === selected && (
+        <button type="button" className="text-sm font-medium text-brand-600 hover:underline"
+          onClick={() => onSummarize(selected)}>AI 总结本章</button>
       )}
       {error && (
         <div role="alert" className="space-y-2 text-sm">

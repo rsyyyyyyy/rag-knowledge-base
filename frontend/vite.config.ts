@@ -8,6 +8,7 @@ export default defineConfig(({ mode }) => {
 
   return {
     plugins: [react()],
+    worker: { format: 'es' },
     server: {
       open: true,
       proxy: { '/api': { target: apiTarget, changeOrigin: true } },

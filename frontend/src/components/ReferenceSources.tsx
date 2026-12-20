@@ -1,12 +1,13 @@
 import { Icon } from '@iconify/react';
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
-import { getDocumentFileUrl, getDocumentView, type Source } from '../services/api';
+import { getCitedSources, getDocumentFileUrl, getDocumentView, getSourcePdfVersion, type Source } from '../services/api';
 
 const PdfReferencePreview = lazy(() => import('./PdfReferencePreview'));
 
 export interface ReferenceFile {
   versionId?: string;
   selectionId?: number;
+  focusedCitation?: number;
   id: string;
   filename: string;
   sources: Source[];
@@ -25,6 +26,13 @@ function locateEvidence(text: string, sources: Source[]) {
     const excerpt = source.excerpt.trim();
     if (!excerpt) continue;
 
+    // Long saved excerpts can exceed the browser's regexp size limit.
+    if (!text || excerpt.length > 4096) {
+      const start = text.indexOf(excerpt);
+      if (start < 0) unmatched.push(source);
+      else ranges.push({ start, end: start + excerpt.length });
+      continue;
+    }
     // Indexing can collapse paragraph breaks. Match equivalent whitespace in the original.
     const pattern = excerpt
       .split(/\s+/)
@@ -69,16 +77,27 @@ function AttachmentPreview({ sources }: { sources: Source[] }) {
   </>;
 }
 
-function ReferencePreview({ file }: { file: ReferenceFile }) {
+function SavedExcerpts({ sources }: { sources: Source[] }) {
+  return sources.map((source, index) => (
+    <div key={index} className="mt-3 space-y-1">
+      {source.page_index != null && <p className="text-xs text-gray-500 dark:text-slate-400">
+        {source.citation_number && '[' + source.citation_number + '] '}第 {source.page_index + 1} 页
+      </p>}
+      <p className="whitespace-pre-wrap break-words text-sm">
+        <mark className="bg-yellow-200 text-slate-950">{source.excerpt}</mark>
+      </p>
+    </div>
+  ));
+}
+
+function TextPreview({ file }: { file: ReferenceFile }) {
   const [text, setText] = useState('');
-  const [loading, setLoading] = useState(!file.versionId);
+  const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const firstHighlight = useRef<HTMLElement>(null);
   const { ranges, unmatched } = useMemo(() => locateEvidence(text, file.sources), [text, file.sources]);
 
   useEffect(() => {
-    if (file.versionId) return;
-
     let active = true;
     getDocumentView(file.id).then(view => {
       if (!active) return;
@@ -90,7 +109,7 @@ function ReferencePreview({ file }: { file: ReferenceFile }) {
       if (active) setLoading(false);
     });
     return () => { active = false; };
-  }, [file.id, file.versionId]);
+  }, [file.id]);
 
   useEffect(() => {
     if (!loading && ranges.length) {
@@ -103,14 +122,14 @@ function ReferencePreview({ file }: { file: ReferenceFile }) {
   const highlightStyle = 'bg-yellow-200 text-slate-950';
   return (
     <>
-      <a
+      {!error && <a
         className="mb-4 inline-block text-brand-600 underline"
-        href={getDocumentFileUrl(file.id, file.versionId)}
+        href={getDocumentFileUrl(file.id)}
         target="_blank"
         rel="noopener noreferrer"
       >
         打开原文件
-      </a>
+      </a>}
       {!!text && (
         <div className="whitespace-pre-wrap break-words text-sm leading-relaxed">
           {ranges.map((range, index) => (
@@ -127,38 +146,93 @@ function ReferencePreview({ file }: { file: ReferenceFile }) {
       {!!unmatched.length && (
         <div className="mt-4 space-y-2 border-t border-gray-200 pt-4">
           <p className="text-sm">{error || '部分片段未在当前原文中定位。'}以下是检索时保存的片段。</p>
-          {unmatched.map((source, index) => (
-            <p key={source.chunk_id ?? index} className="whitespace-pre-wrap break-words text-sm">
-              <mark className={highlightStyle}>{source.excerpt}</mark>
-            </p>
-          ))}
+          <SavedExcerpts sources={unmatched} />
         </div>
       )}
     </>
   );
 }
 
-function DocumentPreview({ file }: { file: ReferenceFile }) {
-  const [pdfFailed, setPdfFailed] = useState(false);
-  const handlePdfError = useCallback(() => setPdfFailed(true), []);
-  if (file.id === 'attachment') return <AttachmentPreview sources={file.sources} />;
-  if (file.versionId && !pdfFailed) {
-    return (
-      <Suspense fallback={<p role="status">正在加载 PDF 预览…</p>}>
-        <PdfReferencePreview url={getDocumentFileUrl(file.id, file.versionId)} sources={file.sources}
-          selectionId={file.selectionId} onError={handlePdfError} />
-      </Suspense>
-    );
+function PdfUnavailable({ file, url, onRetry, onLocal }: {
+  file: ReferenceFile; url: string; onRetry: () => void; onLocal: (url: string) => void;
+}) {
+  const [status, setStatus] = useState<'unknown' | 'missing' | 'available'>('unknown');
+  const [error, setError] = useState('');
+  const [checking, setChecking] = useState(false);
+
+  useEffect(() => {
+    // Only probe after a rendering error. Do not offer a broken download for missing originals.
+    const controller = new AbortController();
+    void fetch(url, { headers: { Range: 'bytes=0-4' }, signal: controller.signal }).then(response => {
+      void response.body?.cancel().catch(() => {});
+      if (controller.signal.aborted) return;
+      if (response.status === 404 || response.status === 410) setStatus('missing');
+      else if (response.ok && response.headers.get('Content-Type')?.startsWith('application/pdf')) {
+        setStatus('available');
+      }
+    }).catch(() => { /* Keep the retry action for transient network errors. */ });
+    return () => controller.abort();
+  }, [url]);
+
+  async function selectLocal(input: HTMLInputElement) {
+    const selected = input.files?.[0];
+    if (!selected) return;
+    input.value = '';
+    setChecking(true);
+    setError('');
+    try {
+      if (selected.size > 20 * 1024 * 1024) throw new Error('请选择不超过 20 MB 的原 PDF。');
+      if (!window.crypto?.subtle) throw new Error('请通过 localhost 或 HTTPS 打开页面以核对文件版本。');
+      const digest = await window.crypto.subtle.digest('SHA-256', await selected.arrayBuffer());
+      const version = Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('');
+      if (version !== file.versionId?.toLowerCase()) throw new Error('文件与引用版本不一致，请选择当时的原 PDF。');
+      if (input.isConnected) onLocal(URL.createObjectURL(selected.slice(0, selected.size, 'application/pdf')));
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : '读取文件失败，请重试。');
+    } finally { setChecking(false); }
   }
-  return (
-    <>
-      {pdfFailed && <p className="mb-3 text-sm">该版本原页暂时无法预览。以下为检索时保存的片段。</p>}
-      <ReferencePreview file={file} />
-    </>
-  );
+
+  return <div className="space-y-3 text-sm">
+    <p role="status">{status === 'missing'
+      ? '未找到引用时的 PDF 版本。'
+      : status === 'available' ? '阅读器无法显示这篇 PDF，可尝试在新标签页打开。' : '暂时无法加载 PDF，请检查后端服务后重试。'}</p>
+    <div className="flex flex-wrap items-center gap-3 text-brand-600 dark:text-brand-300">
+      <button type="button" className="underline" onClick={onRetry}>重新加载原文</button>
+      {status === 'available' && <a className="underline" href={url} target="_blank" rel="noopener noreferrer">打开原文件</a>}
+    </div>
+    {/^[a-f\d]{64}$/i.test(file.versionId || '') && !url.startsWith('blob:') && (
+      <label className="block text-xs text-gray-600 dark:text-slate-300">
+        也可选择同一版本的 PDF 恢复全文和高亮。文件仅在本页读取，不会上传。
+        <input type="file" accept=".pdf,application/pdf" disabled={checking}
+          className="mt-2 block w-full file:mr-2 file:rounded file:border file:px-2 file:py-1"
+          onChange={event => void selectLocal(event.currentTarget)} />
+      </label>
+    )}
+    {error && <p role="alert" className="text-red-600">{error}</p>}
+    <p className="border-t border-gray-200 pt-3 dark:border-slate-700">引用时保存的原文片段</p>
+    <SavedExcerpts sources={file.sources} />
+  </div>;
+}
+
+function DocumentPreview({ file }: { file: ReferenceFile }) {
+  const [failed, setFailed] = useState(false);
+  const [localUrl, setLocalUrl] = useState('');
+  const handlePdfError = useCallback(() => setFailed(true), []);
+  useEffect(() => () => { if (localUrl) URL.revokeObjectURL(localUrl); }, [localUrl]);
+  if (file.id === 'attachment') return <AttachmentPreview sources={file.sources} />;
+  if (!file.versionId) return <TextPreview file={file} />;
+  const url = localUrl || getDocumentFileUrl(file.id, file.versionId);
+  if (failed) return <PdfUnavailable file={file} url={url}
+    onRetry={() => { setLocalUrl(''); setFailed(false); }}
+    onLocal={value => { setLocalUrl(value); setFailed(false); }} />;
+  return <Suspense fallback={<p role="status">正在加载 PDF 预览…</p>}>
+    <PdfReferencePreview url={url} sources={file.sources} focusedCitation={file.focusedCitation}
+      selectionId={file.selectionId} onError={handlePdfError} />
+  </Suspense>;
 }
 
 export function ReferencePanel({ file, onClose }: { file: ReferenceFile; onClose: () => void }) {
+  const versionId = file.versionId || (file.sources[0] && getSourcePdfVersion(file.sources[0]));
   const [width, setWidth] = useState(42);
   const drag = useRef<{ x: number; width: number; parentWidth: number } | null>(null);
   const clamp = (value: number) => Math.max(30, Math.min(68, value));
@@ -206,7 +280,7 @@ export function ReferencePanel({ file, onClose }: { file: ReferenceFile; onClose
         </button>
       </header>
       <div className="min-h-0 flex-1 overflow-auto p-4">
-        <DocumentPreview key={JSON.stringify([file.id, file.versionId])} file={file} />
+        <DocumentPreview key={JSON.stringify([file.id, versionId])} file={{ ...file, versionId }} />
       </div>
     </aside>
     </>
@@ -222,15 +296,14 @@ export default function ReferenceSources({
   answer: string;
   onSelect: (file: ReferenceFile) => void;
 }) {
-  const citedNumbers = new Set(Array.from(answer.matchAll(/\[[^\]]+\]\([^)]*#evidence-(\d+)\)/g), match => Number(match[1])));
   const files = new Map<string, ReferenceFile>();
-  for (const source of sources) {
-    if (citedNumbers.size && source.citation_number !== undefined && !citedNumbers.has(source.citation_number)) continue;
-    const key = source.version_id ? source.id + ':' + source.version_id : source.id;
+  for (const source of getCitedSources(sources, answer)) {
+    const versionId = getSourcePdfVersion(source);
+    const key = versionId ? source.id + ':' + versionId : source.id;
     const file = files.get(key);
     if (file) file.sources.push(source);
     else files.set(key, {
-      id: source.id, filename: source.filename, versionId: source.version_id, sources: [source],
+      id: source.id, filename: source.filename, versionId, sources: [source],
     });
   }
 
@@ -245,6 +318,7 @@ export default function ReferenceSources({
           className="flex w-full items-center justify-between gap-3 rounded-lg border border-gray-200 bg-gray-50 px-3 py-2 text-left text-xs hover:bg-brand-50 dark:border-slate-700 dark:bg-slate-800 dark:hover:bg-slate-700"
         >
           <span className="break-all font-medium">{file.filename}</span>
+          <span className="shrink-0 text-gray-500 dark:text-slate-400">{file.sources.length} 个片段</span>
         </button>
 
         </div>

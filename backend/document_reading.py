@@ -5,6 +5,7 @@ UTF-8 bytes are a conservative token budget proxy, independent of provider token
 """
 import re
 import json
+from llm import thinking_options
 import logging
 
 
@@ -143,7 +144,7 @@ def prepare_full_context(sources, question, client, model, budget=DEFAULT_BUDGET
                 response = client.chat.completions.create(
                     model=model, messages=messages,
                     response_format={'type': 'json_object'}, max_tokens=1800, temperature=0,
-                    extra_body={'thinking': {'type': 'disabled'}},
+                    extra_body=thinking_options(client, model),
                 )
                 tokens += response.usage.total_tokens if response.usage else 0
                 report['model_calls'] += 1

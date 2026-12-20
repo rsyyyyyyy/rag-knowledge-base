@@ -1,21 +1,20 @@
-"""Selectable answer models.
-
-Routing, tool calls and citation verification stay on the default DeepSeek
-model. The selected model is only used for the final answer generation, so a
-local model without reliable JSON/tool-calling support can still be used.
-"""
+"""Model discovery and process-local overrides for the desktop application."""
 import os
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from threading import Lock
 
 import httpx
 from openai import OpenAI
+from model_settings import FLASH, official, transport_options
 
 
 DEFAULT_DEEPSEEK_MODEL = os.getenv("DEEPSEEK_MODEL", "deepseek-flash")
 CACHE_SECONDS = 30
 _cached_specs = None
 _cached_at = 0.0
+_runtime = {}
+_runtime_lock = Lock()
 
 
 @dataclass(frozen=True)
@@ -25,7 +24,7 @@ class ModelSpec:
     provider: str
     model: str
     base_url: str
-    api_key: str
+    api_key: str = field(repr=False)
     extra_body: dict | None = None
     configured: bool = True
 
@@ -52,8 +51,16 @@ def _deepseek_spec():
         model=model,
         base_url=os.getenv("DEEPSEEK_BASE_URL", "https://api.deepseek.com").rstrip("/"),
         api_key=api_key,
-        extra_body={"thinking": {"type": "disabled"}},
+        extra_body={"thinking": {"type": "disabled"}} if model in FLASH else None,
     )
+
+
+def configure_deepseek(key, model):
+    global DEFAULT_DEEPSEEK_MODEL, _cached_specs
+    os.environ["DEEPSEEK_API_KEY"] = key
+    os.environ["DEEPSEEK_MODEL"] = model
+    DEFAULT_DEEPSEEK_MODEL = model
+    _cached_specs = None
 
 
 def _ollama_specs():
@@ -145,10 +152,11 @@ def _custom_specs():
     )]
 
 
-def all_specs():
+def _discovered_specs():
     global _cached_specs, _cached_at
     now = time.monotonic()
-    if _cached_specs is not None and now - _cached_at < CACHE_SECONDS:
+    if (_cached_specs is not None and now - _cached_at < CACHE_SECONDS
+            and next((spec for spec in _cached_specs if spec.provider == "deepseek"), None) == _deepseek_spec()):
         return _cached_specs
     specs = [spec for spec in [_deepseek_spec()] if spec]
     specs.extend(_qwen_specs())
@@ -160,13 +168,33 @@ def all_specs():
     return specs
 
 
+def register_answer_model(spec):
+    with _runtime_lock:
+        _runtime[spec.id] = spec
+
+
+def all_specs():
+    specs = {spec.id: spec for spec in _discovered_specs()}
+    with _runtime_lock:
+        specs.update(_runtime)
+    return list(specs.values())
+
+
+def thinking_options(client, model):
+    if model in FLASH and official(str(getattr(client, "base_url", ""))):
+        return {"thinking": {"type": "disabled"}}
+    return None
+
+
 def _placeholders(specs):
     providers = {spec.provider for spec in specs}
     candidates = [
+        ("deepseek", "deepseek-flash", "DeepSeek", DEFAULT_DEEPSEEK_MODEL, "DEEPSEEK_API_KEY"),
         ("qwen", "qwen:qwen-plus", "通义千问 Plus", "qwen-plus", "DASHSCOPE_API_KEY"),
         ("moonshot", "moonshot:kimi", "Kimi（Moonshot）", "moonshot-v1-8k", "MOONSHOT_API_KEY"),
         ("openai", "openai:gpt", "OpenAI GPT", "gpt-4o-mini", "OPENAI_API_KEY"),
         ("ollama", "ollama:local", "本地 Ollama", os.getenv("OLLAMA_MODEL", "qwen2.5:7b"), "启动 Ollama"),
+        ("custom", "custom:setup", "自定义兼容服务", "", "服务地址与密钥"),
     ]
     return [
         ModelSpec(
@@ -184,19 +212,10 @@ def available_models():
 
 
 def resolve_model(model_id=None):
-    if model_id and model_id.startswith("ollama:"):
-        name = model_id.split(":", 1)[1].strip()
-        if name:
-            root = os.getenv("OLLAMA_BASE_URL", "http://127.0.0.1:11434").rstrip("/")
-            return ModelSpec(
-                id=model_id, label=f"本地 · {name}", provider="ollama",
-                model=name, base_url=f"{root}/v1", api_key="ollama",
-            )
     specs = all_specs()
     if model_id:
-        for spec in specs:
-            if spec.id == model_id:
-                return spec
+        # Never silently send documents to another provider when a selection expires.
+        return next((spec for spec in specs if spec.id == model_id), None)
     deepseek = _deepseek_spec()
     if deepseek:
         return deepseek
@@ -205,7 +224,10 @@ def resolve_model(model_id=None):
     return None
 
 
-def client_for(spec):
+def client_for(spec, *, timeout=60.0):
     if spec is None:
         raise RuntimeError("模型未配置。请设置 DEEPSEEK_API_KEY 或本地 Ollama。")
-    return OpenAI(api_key=spec.api_key, base_url=spec.base_url, timeout=60.0, max_retries=0)
+    options = transport_options(spec.base_url)
+    if spec.provider == "custom":
+        options = {"http_client": httpx.Client(follow_redirects=False, timeout=timeout)}
+    return OpenAI(api_key=spec.api_key, base_url=spec.base_url, timeout=timeout, max_retries=0, **options)

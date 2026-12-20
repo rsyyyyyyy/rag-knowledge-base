@@ -382,6 +382,19 @@ class KnowledgeReadSession:
                 ],
             }
 
+    def passage_texts(self, doc_id, version_id):
+        """Read only the selected active text, without loading every PDF's geometry."""
+        with self.service.ingestion.index_lock, self.service.catalog.connect() as db:
+            active = self.service._active(self.service._documents(self.scope))
+            if doc_id not in active or active[doc_id][1] != version_id:
+                raise ValueError("文献在分析期间已更新，请重新生成。")
+            return db.execute("""
+                SELECT id, content, json_extract(metadata, '$.section_heading'),
+                       json_extract(metadata, '$.page_index')
+                FROM indexed_chunks WHERE generation = ? AND doc_id = ?
+                ORDER BY CAST(json_extract(metadata, '$.chunk_index') AS INTEGER), rowid
+            """, (active[doc_id][0], doc_id)).fetchall()
+
     def read_documents(self):
         """Snapshot every active passage in scope, ordered by document and chunk.
 

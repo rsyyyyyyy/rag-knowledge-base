@@ -2,7 +2,8 @@ import {
   getDocument, GlobalWorkerOptions, TextLayer,
   type PDFPageProxy, type PDFDocumentProxy,
 } from 'pdfjs-dist';
-import workerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
+// Bundle as a JS worker. Some Windows static hosts serve .mjs as text/plain.
+import workerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?worker&url';
 import { Fragment, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type {
   AnnotationDraft, AnnotationKind, PdfAnnotation, Source,
@@ -92,6 +93,7 @@ interface PdfReferencePreviewProps {
   onNavigation?: (navigation: PdfNavigation) => void;
   pageJump?: PdfPageJump | null;
   selectionId?: number;
+  focusedCitation?: number;
   annotations?: PdfAnnotation[];
   onCreateAnnotation?: (draft: AnnotationDraft) => Promise<void>;
 }
@@ -162,12 +164,27 @@ function PdfPage({
   useEffect(() => {
     const element = frame.current;
     if (!element || !scroller) return;
-    const observer = new IntersectionObserver(([entry]) => setNearViewport(entry.isIntersecting), {
+    // A jump during initial layout can enqueue both "left" and "entered" before
+    // the observer fires. The first event then describes an obsolete viewport.
+    let active = true;
+    const observer = new IntersectionObserver(entries => {
+      const latest = entries.at(-1);
+      if (active && latest) setNearViewport(latest.isIntersecting);
+    }, {
       root: scroller,
       rootMargin: '350px 0px',
     });
     observer.observe(element);
-    return () => observer.disconnect();
+    const checkInitialPosition = requestAnimationFrame(() => {
+      const root = scroller.getBoundingClientRect();
+      const bounds = element.getBoundingClientRect();
+      if (bounds.bottom >= root.top && bounds.top <= root.bottom) setNearViewport(true);
+    });
+    return () => {
+      active = false;
+      cancelAnimationFrame(checkInitialPosition);
+      observer.disconnect();
+    };
   }, [scroller]);
 
   useEffect(() => {
@@ -234,13 +251,17 @@ function PdfPage({
       role="group" className="relative mx-auto bg-white shadow-sm"
       style={{ width, aspectRatio: natural ? natural.width / natural.height : ratio }}
       onMouseUp={finishTextSelection}>
-      <div ref={surface} className="absolute inset-0" />
+      <div ref={surface} className="peer absolute inset-0" />
+      {!failed && <div className="absolute inset-0 hidden items-center justify-center text-xs text-slate-500 peer-empty:flex">
+        正在绘制第 {pageNumber} 页…
+      </div>}
       <div ref={textLayer} className="textLayer" />
       {failed && <p role="status" className="p-3 text-slate-900">这一页暂时无法渲染。</p>}
       {rects.length > 0 && (
-        <div className="pointer-events-none absolute inset-0" aria-label="原文证据高亮">
+        <div className="pointer-events-none absolute inset-0 peer-empty:hidden" aria-label="原文证据高亮">
           {rects.map(([left, top, right, bottom], index) => (
-            <div key={index} className="absolute bg-yellow-300/55" style={{
+            <div key={index} className={bottom - top > .065 ? 'absolute' : 'absolute bg-yellow-300/55'} style={{
+              boxShadow: bottom - top > .065 ? 'inset 0 0 0 2px #2563eb' : undefined,
               left: `${left * 100}%`, top: `${top * 100}%`,
               width: `${(right - left) * 100}%`, height: `${(bottom - top) * 100}%`,
             }} />
@@ -273,26 +294,55 @@ function PdfPage({
   );
 }
 
+// Pages have a fixed pixel width until the next React commit. Remember the
+// point in the old layout even if dragging has already resized the container.
+function readingPoint(scroller: HTMLDivElement, width: number, height: number, pointer?: WheelEvent) {
+  const viewport = scroller.getBoundingClientRect();
+  const x = pointer?.clientX ?? viewport.left + width / 2;
+  const y = pointer?.clientY ?? viewport.top + height / 2;
+  const pages = scroller.firstElementChild?.children;
+  if (!pages?.length) return null;
+  // Use the page below a gap, including when the pointer is over a margin.
+  let low = 0, high = pages.length - 1;
+  while (low < high) {
+    const mid = Math.floor((low + high) / 2);
+    if (pages[mid].getBoundingClientRect().bottom < y) low = mid + 1;
+    else high = mid;
+  }
+  const page = pages[low];
+  const rect = page.getBoundingClientRect();
+  if (!rect.width || !rect.height) return null;
+  return {
+    page, x: (x - rect.left) / rect.width, y: (y - rect.top) / rect.height,
+    clientX: pointer?.clientX, clientY: pointer?.clientY,
+  };
+}
+
 export default function PdfReferencePreview({
-  url, sources, onError, onNavigation, pageJump, selectionId,
+  url, sources, onError, onNavigation, pageJump, selectionId, focusedCitation,
   annotations = [], onCreateAnnotation,
 }: PdfReferencePreviewProps) {
   const [annotationMode, setAnnotationMode] = useState<AnnotationKind | null>(null);
   const [preview, setPreview] = useState<{ pdf: PDFDocumentProxy; initialPage: PDFPageProxy } | null>(null);
   const [pages, setPages] = useState(new Map<number, PDFPageProxy>());
-  const preferredPage = useRef(Math.min(...sources.map(source => (source.page_index ?? Infinity) + 1)));
-  const totalPages = preview?.pdf.numPages ?? 0;
+  const focusedPage = focusedCitation === undefined ? undefined
+    : sources.find(source => source.citation_number === focusedCitation)?.page_index;
+  const preferredPage = useRef(focusedPage === undefined
+    ? Math.min(...sources.map(source => (source.page_index ?? Infinity) + 1)) : focusedPage + 1);
+  const pdf = preview?.pdf;
+  const totalPages = pdf?.numPages ?? 0;
   const requestPage = useCallback(async (pageNumber: number) => {
-    if (!preview) throw new Error('PDF is not ready');
-    const page = await preview.pdf.getPage(pageNumber);
+    if (!pdf) throw new Error('PDF is not ready');
+    const page = await pdf.getPage(pageNumber);
     setPages(current => current.has(pageNumber) ? current : new Map(current).set(pageNumber, page));
     return page;
-  }, [preview]);
+  }, [pdf]);
   const [scroller, setScroller] = useState<HTMLDivElement | null>(null);
   const [availableWidth, setAvailableWidth] = useState(0);
   const [viewportHeight, setViewportHeight] = useState(0);
   const [zoom, setZoom] = useState(1);
-  const anchor = useRef<{ page: HTMLElement; x: number; y: number; clientX: number; clientY: number } | null>(null);
+  const anchor = useRef<ReturnType<typeof readingPoint>>(null);
+  const [selected, setSelected] = useState<{ selectionId?: number; index: number }>();
   const highlights = new Map<number, PageRect[]>();
   for (const source of sources) {
     const index = source.page_index;
@@ -359,9 +409,13 @@ export default function PdfReferencePreview({
       precision: !source.rects?.length ? '仅页码' : source.citation_precision === 'fragment' ? '片段高亮' : '原文高亮',
     }] : [];
   }).sort((a, b) => a.pageIndex - b.pageIndex || a.top - b.top);
-  const firstEvidencePage = evidence[0]?.pageIndex;
-  const firstEvidenceCenterY = evidence[0]?.centerY ?? 0.5;
-  const firstEvidenceCenterX = evidence[0]?.centerX ?? 0.5;
+  const localSelection = selected && selected.selectionId === selectionId ? selected : undefined;
+  const target = (localSelection && evidence.find(item => item.index === localSelection.index))
+    || (focusedCitation !== undefined && evidence.find(item => item.number === focusedCitation)) || evidence[0];
+  const firstEvidencePage = target?.pageIndex;
+  const firstEvidenceCenterY = target?.centerY ?? 0.5;
+  const firstEvidenceCenterX = target?.centerX ?? 0.5;
+  const initialButton = useRef<HTMLButtonElement>(null);
   const canRead = preview !== null && availableWidth > 0;
   const initialViewport = preview?.initialPage.getViewport({ scale: 1 });
   const initialRatio = initialViewport ? initialViewport.width / initialViewport.height : 1;
@@ -397,9 +451,14 @@ export default function PdfReferencePreview({
 
   useLayoutEffect(() => {
     if (!scroller) return;
+    let width = 0, height = 0;
     const measure = () => {
-      setAvailableWidth(Math.max(0, scroller.clientWidth - 16));
-      setViewportHeight(scroller.clientHeight);
+      if (width === scroller.clientWidth && height === scroller.clientHeight) return;
+      if (width && height) anchor.current ??= readingPoint(scroller, width, height);
+      width = scroller.clientWidth;
+      height = scroller.clientHeight;
+      setAvailableWidth(Math.max(0, width - 16));
+      setViewportHeight(height);
     };
     measure();
     const observer = new ResizeObserver(measure);
@@ -408,9 +467,26 @@ export default function PdfReferencePreview({
   }, [scroller]);
 
   useLayoutEffect(() => {
+    const point = anchor.current;
+    anchor.current = null;
+    if (!scroller || !point || !scroller.contains(point.page)) return;
+    const viewport = scroller.getBoundingClientRect();
+    const rect = point.page.getBoundingClientRect();
+    const x = point.clientX ?? viewport.left + scroller.clientWidth / 2;
+    const y = point.clientY ?? viewport.top + scroller.clientHeight / 2;
+    scroller.scrollBy(rect.left + point.x * rect.width - x, rect.top + point.y * rect.height - y);
+  }, [scroller, zoom, availableWidth, viewportHeight]);
+
+  useLayoutEffect(() => {
     if (!scroller || !canRead || firstEvidencePage === undefined) return;
+    const button = initialButton.current;
+    const list = button?.parentElement;
+    if (list && button) {
+      list.scrollTop += button.getBoundingClientRect().top - list.getBoundingClientRect().top
+        + (button.offsetHeight - list.clientHeight) / 2;
+    }
     jumpToEvidence(scroller, firstEvidencePage, firstEvidenceCenterY, firstEvidenceCenterX);
-  }, [scroller, canRead, selectionId, viewportHeight, firstEvidencePage, firstEvidencePageReady, firstEvidenceCenterY, firstEvidenceCenterX]);
+  }, [scroller, canRead, selectionId, localSelection, firstEvidencePage, firstEvidencePageReady, firstEvidenceCenterY, firstEvidenceCenterX]);
 
   useEffect(() => {
     if (!scroller || !canRead || !pageJump) return;
@@ -423,7 +499,7 @@ export default function PdfReferencePreview({
     const title = pageJump.title;
     // Bring the target into view while its page dimensions and heading load.
     scrollToPdfPosition(scroller, pageJump.pageIndex, 0, 8);
-    void requestPage(pageJump.pageIndex + 1).then(async page => {
+    void Promise.resolve().then(() => requestPage(pageJump.pageIndex + 1)).then(async page => {
       const viewport = page.getViewport({ scale: 1 });
       const { x, y } = pageJump.destination ?? {};
       const hasDestinationY = page.rotate % 180 === 0 ? y !== undefined : x !== undefined;
@@ -442,35 +518,23 @@ export default function PdfReferencePreview({
     return () => { active = false; };
   }, [canRead, pageJump, totalPages, requestPage, scroller]);
 
+  const changeZoom = useCallback((factor: number | null, pointer?: WheelEvent) => {
+    const next = factor === null ? 1 : Math.min(3, Math.max(0.5, zoom * factor));
+    if (zoom === next) return;
+    if (scroller) anchor.current = readingPoint(scroller, scroller.clientWidth, scroller.clientHeight, pointer);
+    setZoom(next);
+  }, [scroller, zoom]);
+
   useEffect(() => {
     if (!scroller) return;
     const handleWheel = (event: WheelEvent) => {
       if (!event.ctrlKey || event.deltaY === 0) return;
       event.preventDefault();
-      const page = (event.target as HTMLElement).closest<HTMLElement>('[data-pdf-page]');
-      if (page) {
-        const rect = page.getBoundingClientRect();
-        anchor.current = {
-          page, x: (event.clientX - rect.left) / rect.width, y: (event.clientY - rect.top) / rect.height,
-          clientX: event.clientX, clientY: event.clientY,
-        };
-      } else {
-        anchor.current = null;
-      }
-      setZoom(previous => Math.min(3, Math.max(0.5, previous * (event.deltaY < 0 ? 1.1 : 1 / 1.1))));
+      changeZoom(event.deltaY < 0 ? 1.1 : 1 / 1.1, event);
     };
     scroller.addEventListener('wheel', handleWheel, { passive: false });
     return () => scroller.removeEventListener('wheel', handleWheel);
-  }, [scroller]);
-
-  useLayoutEffect(() => {
-    const point = anchor.current;
-    anchor.current = null;
-    if (!scroller || !point) return;
-    const rect = point.page.getBoundingClientRect();
-    scroller.scrollLeft += rect.left + point.x * rect.width - point.clientX;
-    scroller.scrollTop += rect.top + point.y * rect.height - point.clientY;
-  }, [scroller, zoom]);
+  }, [scroller, changeZoom]);
 
   return (
     <div className="flex h-full min-h-0 min-w-0 flex-col gap-2 text-sm">
@@ -478,11 +542,11 @@ export default function PdfReferencePreview({
         <div className="flex flex-wrap items-center gap-2">
           <span>{totalPages ? `全文 · ${totalPages} 页` : 'PDF 全文'}</span>
           <button type="button" aria-label="缩小 PDF" className="rounded border px-2"
-            disabled={zoom <= 0.5} onClick={() => setZoom(value => Math.max(0.5, value / 1.1))}>−</button>
+            disabled={zoom <= 0.5} onClick={() => changeZoom(1 / 1.1)}>−</button>
           <button type="button" className="rounded border px-2" title="恢复适合宽度"
-            onClick={() => setZoom(1)}>{Math.round(zoom * 100)}%</button>
+            onClick={() => changeZoom(null)}>{Math.round(zoom * 100)}%</button>
           <button type="button" aria-label="放大 PDF" className="rounded border px-2"
-            disabled={zoom >= 3} onClick={() => setZoom(value => Math.min(3, value * 1.1))}>+</button>
+            disabled={zoom >= 3} onClick={() => changeZoom(1.1)}>+</button>
           <span className="text-xs text-gray-500 dark:text-slate-400">Ctrl + 滚轮缩放</span>
           <a href={url} target="_blank" rel="noopener noreferrer" className="text-brand-600 underline">打开原文件</a>
           {onCreateAnnotation && (
@@ -515,9 +579,10 @@ export default function PdfReferencePreview({
         {evidence.length > 0 && (
           <div className="flex max-h-24 flex-wrap items-center gap-2 overflow-auto" aria-label="引用片段">
             <span className="text-xs text-gray-500 dark:text-slate-400">跳转到命中片段：</span>
-            {evidence.map(({ index, pageIndex, centerY, centerX, number, precision }) => (
-              <button key={index} type="button" onClick={() => jumpToEvidence(scroller, pageIndex, centerY, centerX)}
-                className="rounded border border-yellow-500 px-2 py-1 hover:bg-yellow-100 hover:text-slate-950">
+            {evidence.map(({ index, pageIndex, number, precision }) => (
+              <button key={index} type="button" ref={index === target?.index ? initialButton : undefined}
+                onClick={() => setSelected({ selectionId, index })}
+                className="rounded border border-yellow-500 px-2 py-1 hover:bg-yellow-100 hover:text-slate-950 focus:bg-yellow-100 focus:text-slate-950">
                 {number === undefined ? `片段 ${index + 1}` : `[${number}]`} · 第 {pageIndex + 1} 页 · {precision}
               </button>
             ))}
@@ -525,12 +590,10 @@ export default function PdfReferencePreview({
         )}
       </div>
       <div ref={setScroller} tabIndex={0} aria-label="PDF 全文页面"
-        className="min-h-0 flex-1 overflow-auto overscroll-contain rounded bg-slate-200 dark:bg-slate-800">
+        className="min-h-0 flex-1 overflow-auto overscroll-contain [overflow-anchor:none] rounded bg-slate-200 dark:bg-slate-800">
         {!canRead && <p role="status" className="p-3">正在加载 PDF 全文…</p>}
-        {canRead && <div className="space-y-2 p-2" style={{
+        {canRead && <div className="space-y-2 px-2" style={{
           width: Math.max(availableWidth, availableWidth * zoom) + 16,
-          // Leave room to center evidence near the first and last page edges.
-          paddingBlock: evidence.length ? Math.max(8, viewportHeight / 2) : undefined,
         }}>
           {Array.from({ length: totalPages }, (_, index) => (
             <PdfPage key={index + 1} page={pages.get(index + 1)} pageNumber={index + 1}

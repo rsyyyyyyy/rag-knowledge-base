@@ -23,7 +23,7 @@ from chromadb import EmbeddingFunction, Documents, Embeddings
 import zipfile
 import re
 from urllib.parse import quote
-import PyPDF2
+from pdf_text import read_pdf_text
 from docx import Document
 from uuid import uuid4
 from concurrent.futures import ThreadPoolExecutor
@@ -57,8 +57,18 @@ from online_papers import public_link, router as online_papers_router
 from metadata_enrichment import build_metadata_updates, normalize_doi
 from outline import outline_for_document
 from annotations import AnnotationStore
-from llm import available_models, client_for, resolve_model, DEFAULT_DEEPSEEK_MODEL
+from research_notes import ResearchNotes, create_notes_router
+from research_synthesis import create_synthesis_router
+from research_discovery import create_discovery_router
+from graph_qa import create_graph_qa_router
+from graph_insights import create_insights_router
+from visual_reading import create_visual_router
+from llm import available_models, client_for, resolve_model, DEFAULT_DEEPSEEK_MODEL, configure_deepseek
+from model_settings import create_settings_router, transport_options
+from answer_settings import router as answer_settings_router
 from document_profiles import DocumentProfiles
+from document_summary import read_chapter, summary_messages
+from model_completion import complete_with_usage, generation_error
 from paper_reranking import rerank_papers
 from literature_tools import LiteratureTools, collect_tool_evidence
 from evidence_coverage import coverage_items, render_coverage, run_coverage
@@ -70,12 +80,12 @@ RAG_GENERAL_NOTICE = "**通用回答**\n\n"
 NARROW_QUESTION_REPLY = "可以指定想看的章节、实验或指标，我再帮你查阅。"
 
 
-def get_deepseek_client():
+def get_deepseek_client(*, timeout=60.0):
     api_key = os.getenv("DEEPSEEK_API_KEY", "").strip()
     if not api_key:
         raise HTTPException(status_code=503, detail="未配置 DeepSeek API 密钥（DEEPSEEK_API_KEY）")
-    return OpenAI(api_key=api_key, base_url=os.getenv("DEEPSEEK_BASE_URL", "https://api.deepseek.com").rstrip("/"),
-                  timeout=60.0, max_retries=0)
+    url = os.getenv("DEEPSEEK_BASE_URL", "https://api.deepseek.com").rstrip("/")
+    return OpenAI(api_key=api_key, base_url=url, timeout=timeout, max_retries=0, **transport_options(url))
 
 
 def deepseek_error(error: APIError) -> HTTPException:
@@ -106,6 +116,16 @@ app.add_middleware(
 @app.get("/api/models")
 def list_models():
     return {"models": available_models()}
+
+
+def _update_deepseek(key, model):
+    global DEEPSEEK_MODEL
+    configure_deepseek(key, model)
+    DEEPSEEK_MODEL = model
+
+
+app.include_router(create_settings_router(_update_deepseek))
+app.include_router(answer_settings_router)
 
 
 # 本地持久化目录与元数据文件
@@ -153,6 +173,7 @@ catalog = Catalog(DATA_DIR)
 chat_history = ChatHistory(catalog)
 ingest_store = IngestStore(catalog)
 annotation_store = AnnotationStore(catalog)
+research_notes = ResearchNotes(catalog)
 
 ALLOWED_EXTENSIONS = {".txt", ".md", ".pdf", ".doc", ".docx"}
 MAX_FILE_SIZE = 20 * 1024 * 1024  # 20MB
@@ -329,18 +350,6 @@ def read_docx_text(file_path: Path) -> str:
         return ""
 
 
-def read_pdf_text(file_path: Path) -> str:
-    try:
-        with open(file_path, "rb") as f:
-            pdf_reader = PyPDF2.PdfReader(f)
-            text = ""
-            for page in pdf_reader.pages:
-                text += (page.extract_text() or "") + "\n"
-            return text.strip()
-    except Exception:
-        return ""
-
-
 def read_docx_text_improved(file_path: Path) -> str:
     try:
         doc = Document(file_path)
@@ -410,8 +419,9 @@ ingestion = Ingestion(ingest_store, collection, local_embedding, _parse_document
 knowledge_search = KnowledgeSearchService(ingestion)
 document_profiles = DocumentProfiles(
     knowledge_search, lambda: get_deepseek_client(), DEEPSEEK_MODEL,
-    lambda error: deepseek_error(error).detail if isinstance(error, APIError) else (
-        str(error) if isinstance(error, ValueError) else "生成文献卡片失败，请重试。"
+    lambda error: error.detail if isinstance(error, HTTPException) else (
+        str(error) if isinstance(error, ValueError) and str(error) not in
+        {"empty response", "missing choices", "truncated response"} else generation_error(error)
     ),
 )
 
@@ -420,6 +430,7 @@ document_profiles = DocumentProfiles(
 def on_startup() -> None:
     ensure_storage_ready()
     annotation_store.initialize()
+    research_notes.initialize()
     if os.getenv("RAG_AUTO_PROFILE", "true").lower() in {"1", "true", "yes"}:
         ingestion.on_publish = document_profiles.enqueue
     ingestion.start(load_documents_meta(), _resolve_legacy_path)
@@ -449,10 +460,34 @@ def _resolve_doc_path(doc: dict, version_id: str | None = None) -> Path | None:
     registered = ingest_store.original(doc["id"], version_id)
     if registered:
         path = Path(registered[0])
-        return path if path.is_file() else None
+        if path.is_file():
+            return path
+        # A moved project can retain absolute paths under its previous root.
+        if path.suffix.lower() == ".pdf":
+            return _uploaded_pdf(path.stem if version_id is None else version_id)
+        return None
     if version_id is not None:
         return None
     return _resolve_legacy_path(doc)
+
+
+def _uploaded_pdf(version_id: str) -> Path | None:
+    if not re.fullmatch(r"[0-9a-f]{64}", version_id):
+        return None
+    candidate = (UPLOADS_DIR / (version_id + ".pdf")).resolve()
+    if candidate.parent != UPLOADS_DIR.resolve() or not candidate.is_file():
+        return None
+    return candidate if pdf_version(candidate) == version_id else None
+
+
+app.include_router(create_notes_router(research_notes))
+app.include_router(create_synthesis_router(knowledge_search, lambda: get_deepseek_client(timeout=150.0), DEEPSEEK_MODEL))
+app.include_router(create_discovery_router(catalog, collection))
+app.include_router(create_graph_qa_router(catalog, lambda: get_deepseek_client(timeout=90.0), lambda: DEEPSEEK_MODEL))
+app.include_router(create_insights_router(catalog, lambda: get_deepseek_client(timeout=100.0), lambda: DEEPSEEK_MODEL))
+app.include_router(create_visual_router(load_documents_meta, _resolve_doc_path,
+                                        lambda: get_deepseek_client(timeout=40.0),
+                                        lambda: DEEPSEEK_MODEL, knowledge_search))
 
 
 metadata_lock = RLock()
@@ -746,12 +781,17 @@ async def get_documents(folder_id: str | None = Query(None, description="Folder 
 def get_document_file(doc_id: str, version_id: str | None = None):
     docs = load_documents_meta()
     target = next((d for d in docs if d.get("id") == doc_id), None)
-    if not target:
-        raise HTTPException(status_code=404, detail="Document not found")
-
-    file_path = _resolve_doc_path(target, version_id)
+    file_path = _resolve_doc_path(target, version_id) if target else None
+    download_name = target["metadata"].get("filename") if target else None
+    if not file_path and version_id and re.fullmatch(r"[0-9a-f]{64}", version_id):
+        # History may outlive the catalog entry. Never substitute by filename,
+        # expose an uncited upload or restore a deleted paper to search results.
+        cited_name = chat_history.cited_pdf_name(doc_id, version_id)
+        if cited_name and cited_name.lower().endswith(".pdf"):
+            file_path = _uploaded_pdf(version_id)
+            download_name = safe_filename(cited_name)
     if not file_path:
-        raise HTTPException(status_code=404, detail="Stored file not found")
+        raise HTTPException(status_code=404, detail="未找到对应版本的原文件，请重新选择原 PDF。")
 
     ext = file_path.suffix.lower()
     media_types = {
@@ -766,8 +806,7 @@ def get_document_file(doc_id: str, version_id: str | None = None):
 
     media_type = media_types.get(ext, "application/octet-stream")
 
-    download_name = target.get("metadata", {}).get("filename", file_path.name)
-    encoded_name = quote(download_name)
+    encoded_name = quote(download_name or file_path.name)
 
     return FileResponse(
         path=file_path,
@@ -1147,7 +1186,11 @@ def overview_material(entry):
     return bool(re.match(r"^(?:abstract\b|摘要|references\b|参考文献|\[\d+\])", excerpt, re.IGNORECASE))
 
 
-def select_rag_evidence(request: QueryRequest, retrieval_queries=()) -> tuple[list[dict], int]:
+def _chat_client(spec):
+    return get_deepseek_client() if spec.provider == "deepseek" else client_for(spec)
+
+
+def select_rag_evidence(request: QueryRequest, retrieval_queries=(), *, spec) -> tuple[list[dict], int]:
     session = knowledge_search.session(request)
     candidate_count = min(request.top_k, RAG_MAX_EVIDENCE_CANDIDATES)
     planned = [query.strip()[:240] for query in retrieval_queries if query.strip()]
@@ -1203,11 +1246,11 @@ def select_rag_evidence(request: QueryRequest, retrieval_queries=()) -> tuple[li
     ]
     def screen(prompt, max_tokens):
         try:
-            with get_deepseek_client() as deepseek:
-                result = deepseek.chat.completions.create(
-                    model=DEEPSEEK_MODEL, messages=[prompt, messages[1]],
+            with _chat_client(spec) as client:
+                result = client.chat.completions.create(
+                    model=spec.model, messages=[prompt, messages[1]],
                     response_format={"type": "json_object"}, max_tokens=max_tokens,
-                    temperature=0, extra_body={"thinking": {"type": "disabled"}},
+                    temperature=0, extra_body=spec.extra_body,
                 )
         except APIError as error:
             raise deepseek_error(error) from error
@@ -1400,7 +1443,7 @@ def chat_response(request: QueryRequest, rag_enabled: bool, stream: bool):
         original_question = request.question
         answer_spec = resolve_model(request.model)
         if answer_spec is None:
-            raise HTTPException(status_code=503, detail="未配置可用模型，请设置 DEEPSEEK_API_KEY 或启动本地 Ollama。")
+            raise HTTPException(status_code=503, detail="当前回答模型未启用。请点击输入框旁的“配置模型”，验证密钥或选择其他已启用的模型。")
         thread_id = request.thread_id
         if thread_id:
             require_chat_thread(thread_id)
@@ -1439,7 +1482,7 @@ def chat_response(request: QueryRequest, rag_enabled: bool, stream: bool):
         if rag_enabled:
             planning_started = time.perf_counter()
             try:
-                with get_deepseek_client() as deepseek:
+                with _chat_client(answer_spec) as planner:
                     docs = {doc["id"]: doc["metadata"]["filename"] for doc in load_documents_meta()} if history else {}
                     planner_history = [
                         {
@@ -1456,7 +1499,7 @@ def chat_response(request: QueryRequest, rag_enabled: bool, stream: bool):
                     ]
                     snapshot = catalog_snapshot(knowledge_search, request, working_state)
                     plan, planning_tokens = plan_question(
-                        deepseek, DEEPSEEK_MODEL, original_question, planner_history, snapshot,
+                        planner, answer_spec.model, original_question, planner_history, snapshot,
                     )
                 timings['routing'] = elapsed(planning_started)
             except APIError as error:
@@ -1547,9 +1590,9 @@ def chat_response(request: QueryRequest, rag_enabled: bool, stream: bool):
                         tool_started = time.perf_counter()
                         registry = LiteratureTools(knowledge_search, document_profiles, request)
                         if registry.active:
-                            with get_deepseek_client() as tool_client:
+                            with _chat_client(answer_spec) as tool_client:
                                 sources, evidence_tokens, stop = collect_tool_evidence(
-                                    tool_client, DEEPSEEK_MODEL, registry, resolved_question,
+                                    tool_client, answer_spec.model, registry, resolved_question,
                                     plan.retrieval_queries,
                                 )
                         else:
@@ -1560,9 +1603,9 @@ def chat_response(request: QueryRequest, rag_enabled: bool, stream: bool):
                         coverage_started = time.perf_counter()
                         registry = registry or LiteratureTools(knowledge_search, document_profiles, request)
                         originals = {source['chunk_id']: source for source in [*sources, *registry.sources()]}
-                        with get_deepseek_client() as reviewer:
+                        with _chat_client(answer_spec) as reviewer:
                             result, coverage_tokens, coverage_report = run_coverage(
-                                items, list(originals.values()), registry, reviewer, DEEPSEEK_MODEL, resolved_question,
+                                items, list(originals.values()), registry, reviewer, answer_spec.model, resolved_question,
                             )
                         evidence_tokens += coverage_tokens
                         timings['evidence_coverage'] = elapsed(coverage_started)
@@ -1574,17 +1617,15 @@ def chat_response(request: QueryRequest, rag_enabled: bool, stream: bool):
                             answer = answer or NARROW_QUESTION_REPLY
                             save_turn(answer)
                             return local_chat_reply(answer, stream, route, planning_tokens + evidence_tokens,
-                                                    diagnostics(), sources=sources, model=DEEPSEEK_MODEL)
+                                                    diagnostics(), sources=sources, model=answer_spec.model)
                         # A scoped review failure should not be reported as a missing fact.
                         if request.document_ids and not coverage_report['review_available']:
                             raise HTTPException(status_code=502, detail='原文核验暂未完成，请重试。')
                         sources = []
                     if not sources and (coverage_report is None or not coverage_report['review_available']):
                         fallback_started = time.perf_counter()
-                        if plan.retrieval_queries:
-                            sources, fallback_tokens = select_rag_evidence(evidence_request, plan.retrieval_queries)
-                        else:
-                            sources, fallback_tokens = select_rag_evidence(evidence_request)
+                        sources, fallback_tokens = select_rag_evidence(
+                            evidence_request, plan.retrieval_queries or (), spec=answer_spec)
                         evidence_tokens += fallback_tokens
                         timings['passage_retrieval'] = elapsed(fallback_started)
         if rag_enabled and route in {"overview", "evidence"} and sources:
@@ -1595,9 +1636,9 @@ def chat_response(request: QueryRequest, rag_enabled: bool, stream: bool):
         if full_reading and sources:
             reading_started = time.perf_counter()
             try:
-                with get_deepseek_client() as reader:
+                with _chat_client(answer_spec) as reader:
                     context, reading_tokens, reading_report = prepare_full_context(
-                        sources, resolved_question, reader, DEEPSEEK_MODEL,
+                        sources, resolved_question, reader, answer_spec.model,
                     )
                 retrieval_tokens += reading_tokens
                 timings['prepare_full_context'] = elapsed(reading_started)
@@ -1715,10 +1756,7 @@ def chat_response(request: QueryRequest, rag_enabled: bool, stream: bool):
         messages.append({"role": "user", "content": user_message})
 
         generation_started = time.perf_counter()
-        # Keep the default path patchable for tests and preserve DeepSeek's
-        # existing client configuration; only alternate models use client_for.
-        answer_client = (get_deepseek_client() if request.model in {None, "", "deepseek-flash"}
-                         else client_for(answer_spec))
+        answer_client = _chat_client(answer_spec)
         completion = {
             "model": answer_spec.model,
             "messages": messages,
@@ -1755,9 +1793,9 @@ def chat_response(request: QueryRequest, rag_enabled: bool, stream: bool):
                     print(f"[grounding-retrieval] {type(error).__name__}")
                     return []
             try:
-                with get_deepseek_client() as verifier:
+                with _chat_client(answer_spec) as verifier:
                     checked, citations, tokens, audit = ground_answer(
-                        answer, sources, original_question, verifier, DEEPSEEK_MODEL, expand, repair,
+                        answer, sources, original_question, verifier, answer_spec.model, expand, repair,
                     )
                     return checked or NARROW_QUESTION_REPLY, citations, tokens, audit
             except APIError as error:
@@ -1839,90 +1877,49 @@ def chat_response(request: QueryRequest, rag_enabled: bool, stream: bool):
     except HTTPException:
         raise
     except Exception as error:
-        print(f"[chat] {type(error).__name__}: {error}")
+        print(f"[chat] {type(error).__name__}")
         raise HTTPException(status_code=500, detail="知识库问答处理失败，请检查后端日志") from error
 
 # 文档智能总结
 @app.post("/api/documents/{doc_id}/summary")
-def generate_document_summary(doc_id: str):
-    try:
-        docs = load_documents_meta()
-        target = next((d for d in docs if d.get("id") == doc_id), None)
-        if not target:
-            raise HTTPException(status_code=404, detail="Document not found")
-
-        file_path = _resolve_doc_path(target)
-        if not file_path:
-            raise HTTPException(status_code=404, detail="Stored file not found")
-
-        ext = file_path.suffix.lower()
-        filename = target.get("metadata", {}).get("filename", file_path.name)
-
-        # 读取文档内容
-        content = ""
-        if ext in {".txt", ".md"}:
-            content = file_path.read_text(encoding="utf-8", errors="ignore")
-        elif ext == ".docx":
-            content = read_docx_text(file_path)
-        elif ext == ".pdf":
-            content = read_pdf_text(file_path)
-            if not content.strip():
-                raise HTTPException(status_code=400, detail="无法从 PDF 提取文字。请使用带文字层的 PDF，或先对扫描件进行 OCR。")
-        else:
-            raise HTTPException(status_code=400, detail="Unsupported file type for summary generation")
-
-        if not content or len(content.strip()) < 10:
-            raise HTTPException(status_code=400, detail="Document content is too short or empty")
-
-        # 限制内容长度，避免超出token限制
-        max_content_length = 8000
-        if len(content) > max_content_length:
-            content = content[:max_content_length] + "..."
-
-        # 构建总结提示词
-        prompt = f"""请为以下文档生成一个简洁明了的总结，重点突出文档的主要内容和结论。
-
-文档名称：{filename}
-文档内容：
-{content}
-
-请用中文回答，总结应该：
-1. 简短全面，控制在200字以内
-2. 重点突出文档的主要内容和核心观点
-3. 避免使用多余的符号和标记
-4. 直接输出总结内容，不要添加任何前缀或后缀
-
-总结："""
-
+def generate_document_summary(doc_id: str, version_id: str | None = None,
+                              section_id: str | None = None, generation: str | None = None):
+    doc = _get_document(doc_id)
+    filename = doc.get("metadata", {}).get("filename") or doc_id
+    chapter = None
+    if section_id is not None:
+        session = knowledge_search.session(KnowledgeScope(document_ids=[doc_id]))
+        chapter, content = read_chapter(session, doc_id, section_id, version_id, generation)
+    else:
+        path = _resolve_doc_path(doc, version_id)
+        if not path:
+            raise HTTPException(404, "找不到该版本的原文件，请重新打开文档。")
+        if path.suffix.lower() not in {".txt", ".md", ".docx", ".pdf"}:
+            raise HTTPException(400, "此格式暂不支持智能总结。")
+        if version_id and (path.suffix.lower() != ".pdf" or pdf_version(path) != version_id):
+            raise HTTPException(409, "原文版本已更新，请重新打开文档。")
         try:
-            with get_deepseek_client() as deepseek:
-                response = deepseek.chat.completions.create(
-                    model=DEEPSEEK_MODEL,
-                    messages=[{"role": "user", "content": prompt}],
-                    max_tokens=300,
-                    temperature=0.5,
-                    extra_body={"thinking": {"type": "disabled"}},
-                )
-        except APIError as error:
-            raise deepseek_error(error) from error
+            content = _parse_document_text(path)
+        except OSError as error:
+            raise HTTPException(422, "原文件读取失败，请检查文件是否可用。") from error
+        if path.suffix.lower() == ".pdf" and len(content.strip()) < 10:
+            version = version_id or pdf_version(path)
+            sources, *_ = knowledge_search.session(KnowledgeScope(document_ids=[doc_id])).read_documents()
+            content = "\n".join(s["excerpt"] for s in sources if s.get("version_id") == version)
 
-        summary = response.choices[0].message.content if response.choices else None
-        if not summary:
-            raise HTTPException(status_code=502, detail="DeepSeek 未返回有效摘要，请重试")
-        summary = summary.replace("*", "").strip()
-        token_usage = response.usage.total_tokens if response.usage else 0
-
-        return {
-            "document_id": doc_id,
-            "filename": filename,
-            "summary": summary,
-            "model_used": DEEPSEEK_MODEL,
-            "token_usage": token_usage
-        }
+    messages, sampled = summary_messages(filename, content, chapter)
+    model = DEEPSEEK_MODEL
+    try:
+        with get_deepseek_client(timeout=90.0) as client:
+            summary, tokens = complete_with_usage(client, model, messages)
     except HTTPException:
         raise
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+    except Exception as error:
+        status = 504 if isinstance(error, APITimeoutError) else 502
+        raise HTTPException(status, generation_error(error)) from error
+    return {"document_id": doc_id, "filename": filename, "version_id": version_id,
+            "section_id": section_id, "section_title": chapter, "sampled": sampled,
+            "summary": summary, "model_used": model, "token_usage": tokens}
 
 
 # 文件夹相关API
