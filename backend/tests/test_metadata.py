@@ -12,7 +12,7 @@ from metadata_enrichment import (
 )
 
 
-def make_pdf(text, title=None):
+def make_pdf(text, title=None, *, lines=None):
     from PyPDF2 import PdfWriter
     from PyPDF2.generic import DecodedStreamObject, DictionaryObject, NameObject
 
@@ -28,7 +28,12 @@ def make_pdf(text, title=None):
         NameObject("/Font"): DictionaryObject({NameObject("/F1"): font}),
     })
     content = DecodedStreamObject()
-    content.set_data(f"BT /F1 12 Tf 70 560 Td ({text}) Tj ET".encode("ascii"))
+    commands = [
+        f"BT /F1 {size} Tf 42 {y} Td ({value}) Tj ET"
+        for size, y, value in (lines or [(12, 560, text)])
+    ]
+    content.set_data("\n".join(commands).encode("ascii"))
+    writer.add_metadata({"/CreationDate": "D:20180101000000"})
     page[NameObject("/Contents")] = writer._add_object(content)
     if title:
         writer.add_metadata({"/Title": title})
@@ -148,3 +153,94 @@ class MetadataEnrichmentTest(TestCase):
         self.assertEqual(result["year"], 2026)
         self.assertEqual(result["doi"], "10.18653/v1/2026.acl-long.790")
         self.assertEqual(result["authors"], ["A. Author"])
+
+    @patch.object(metadata_enrichment, "_get_json", side_effect=AssertionError("unexpected network"))
+    def test_local_front_page_with_empty_properties(self, network):
+        import tempfile
+        from pathlib import Path
+
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "AML.pdf"
+            path.write_bytes(make_pdf("", lines=[
+                (16, 630, "Asymmetric Multimodal Learning with"),
+                (16, 611, "Residual Decomposition"),
+                (12, 583, "Yuxuan Zhai1, Zongwei Li1,* and Longfei Liu2"),
+                (10, 561, "1 Example University"),
+                (12, 520, "Abstract"),
+                (10, 500, "Wang et al. 2019 studied this problem."),
+                (9, 35, "Findings of the Association for Computational Linguistics: EMNLP 2026, pages 1-12"),
+            ]))
+            updates = build_metadata_updates({"filename": "AML.pdf", "title": "AML"}, path, online=False)
+        self.assertEqual(updates["title"], "Asymmetric Multimodal Learning with Residual Decomposition")
+        self.assertEqual(updates["authors"], ["Yuxuan Zhai", "Zongwei Li", "Longfei Liu"])
+        self.assertEqual(updates["year"], 2026)
+        self.assertTrue(updates["venue"].endswith("EMNLP 2026"))
+        self.assertEqual(updates["metadata_source"], "pdf")
+        network.assert_not_called()
+
+    def test_creation_date_and_references_are_not_publication_metadata(self):
+        import tempfile
+        from pathlib import Path
+
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "paper.pdf"
+            path.write_bytes(make_pdf("", lines=[
+                (15, 630, "Evaluation of a New Method"),
+                (11, 602, "Anonymous Authors"),
+                (10, 570, "Abstract"),
+                (10, 550, "Earlier studies by Wang et al. 2024"),
+                (10, 125, "References"),
+                (10, 105, "Li. Proceedings of Example Conference 2022. doi: 10.1111/example"),
+            ]))
+            updates = build_metadata_updates({}, path, online=False)
+        for field in ("year", "authors", "doi"):
+            self.assertNotIn(field, updates)
+
+    @patch.object(metadata_enrichment, "extract_pdf_metadata")
+    def test_preserve_manual_short_title_and_single_author(self, pdf):
+        pdf.return_value = {"title": "Expanded Title", "authors": ["Other Person"], "year": 2026}
+        updates = build_metadata_updates({
+            "filename": "AML.pdf", "title": "AML", "author": "李明", "metadata_source": "manual",
+        }, online=False)
+        self.assertEqual(updates["year"], 2026)
+        for field in ("title", "author", "authors"):
+            self.assertNotIn(field, updates)
+
+    @patch.object(metadata_enrichment, "lookup_openalex", return_value={})
+    @patch.object(metadata_enrichment, "lookup_crossref")
+    @patch.object(metadata_enrichment, "extract_pdf_metadata")
+    def test_reject_another_papers_doi(self, pdf, crossref, openalex):
+        pdf.return_value = {"title": "Study of Intent Recognition", "doi": "10.1111/other", "year": 2026}
+        crossref.return_value = {"title": "Particle Physics", "authors": ["Other Person"], "year": 2019}
+        updates = build_metadata_updates({})
+        self.assertEqual(updates["year"], 2026)
+        self.assertNotIn("authors", updates)
+        self.assertNotIn("doi", updates)
+        openalex.assert_called_with(title="Study of Intent Recognition")
+
+    def test_recheck_legacy_failure_and_explicit_retry(self):
+        needs = metadata_enrichment.metadata_needs_enrichment
+        meta = build_metadata_updates({"filename": "AML.pdf"}, online=False)
+        self.assertFalse(needs(meta))
+        self.assertTrue(needs(meta, retry=True))
+        meta.pop("metadata_extraction_version")
+        self.assertTrue(needs(meta))
+        self.assertFalse(needs({"metadata_source": "manual"}, force=True))
+
+    def test_abbreviated_title_in_hashed_pdf_and_printed_byline(self):
+        import tempfile
+        from pathlib import Path
+
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / ("abc123" * 10 + ".pdf")
+            path.write_bytes(make_pdf("", title="AML", lines=[
+                (18, 625, "Asymmetric Multimodal Learning"),
+                (12, 590, "Li Ming1 and Zhang Hong2"),
+                (10, 575, "1 Example University"),
+                (11, 510, "Abstract"),
+                (9, 26, "Published online: January 10, 2025"),
+            ]))
+            updates = build_metadata_updates({"filename": "AML.pdf"}, path, online=False)
+        self.assertEqual(updates["title"], "Asymmetric Multimodal Learning")
+        self.assertEqual(updates["authors"], ["Li Ming", "Zhang Hong"])
+        self.assertEqual(updates["year"], 2025)

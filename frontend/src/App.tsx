@@ -638,17 +638,22 @@ function App() {
       let updated = 0;
       let remaining = 0;
       let rounds = 0;
+      let failed = 0;
       do {
-        const result = await enrichDocumentMetadata(docIds, force, 10);
+        const batch = docIds?.slice(rounds * 10, rounds * 10 + 10);
+        const result = await enrichDocumentMetadata(batch, force, 10);
+        failed += result.failed.length;
         updated += result.updated.length;
-        remaining = result.remaining;
         rounds += 1;
-      } while (!docIds && !force && remaining > 0 && rounds < 5);
+        remaining = docIds ? Math.max(0, docIds.length - rounds * 10) : result.remaining;
+      } while (remaining > 0 && (docIds || (!force && rounds < 5)));
       await refreshDocuments();
-      if (updated > 0) {
+      if (failed > 0) {
+        message.warning('已补全 ' + updated + ' 篇，另有 ' + failed + ' 篇处理失败，请重试。');
+      } else if (updated > 0) {
         message.success(`已补全 ${updated} 篇文献的元数据。${remaining > 0 ? `还有 ${remaining} 篇可继续补全。` : ''}`);
       } else {
-        message.info(force ? '没有识别到新的元数据。' : '没有需要补全的文献。');
+        message.info(docIds?.length || force ? '没有识别到新的元数据，可通过「编辑元数据」手动补充。' : '没有可自动补全的新信息。');
       }
     } catch (error) {
       message.error(error instanceof Error ? error.message : '补全元数据失败。');

@@ -6,7 +6,7 @@ Network failures are diagnostic-only and never block upload or ingestion.
 import logging
 import os
 import re
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from difflib import SequenceMatcher
 from pathlib import Path
 from urllib.parse import quote
@@ -15,6 +15,7 @@ import httpx
 
 
 logger = logging.getLogger(__name__)
+EXTRACTION_VERSION = 2
 
 CROSSREF = "https://api.crossref.org/works"
 OPENALEX = "https://api.openalex.org/works"
@@ -26,7 +27,7 @@ USER_AGENT = "rag-knowledge-base/1.0 (bibliographic metadata enrichment)"
 DOI = re.compile(r"10\.\d{4,9}/[-._;()/:a-z0-9]+", re.IGNORECASE)
 TRAILING = ".,;:!?)]}>,，。；：！？）】」》"
 PLACEHOLDER_TITLES = re.compile(
-    r"^(untitled|microsoft word|wps|doc\d*|slide\d*|document\d*|无标题.*)$", re.IGNORECASE
+    r"^(untitled|microsoft word(?: - .*)?|wps|doc\d*|slide\d*|document\d*|无标题.*)$", re.IGNORECASE
 )
 PLACEHOLDER_AUTHORS = re.compile(
     r"^(administrator|admin|user|unknown|microsoft|wps|作者|author)$", re.IGNORECASE
@@ -101,8 +102,29 @@ def _placeholder_title(value, filename=None):
     }
 
 
+BIBLIOGRAPHIC_FIELDS = ("title", "authors", "year", "venue", "abstract", "doi", "citation_count")
+
+
+def metadata_needs_enrichment(metadata: dict, force=False, *, retry=False):
+    if force:
+        return metadata.get("metadata_source") != "manual"
+    checked = metadata.get("metadata_checked_at")
+    if checked and not retry and metadata.get("metadata_extraction_version") == EXTRACTION_VERSION:
+        try:
+            when = datetime.fromisoformat(str(checked).replace("Z", "+00:00"))
+            if datetime.now(timezone.utc) - when < timedelta(days=7):
+                return False
+        except (ValueError, TypeError):
+            pass
+    return (
+        _placeholder_title(metadata.get("title"), metadata.get("filename"))
+        or any(not _has_value(metadata.get(k)) for k in ("year", "venue", "doi"))
+        or not (_has_value(metadata.get("authors")) or _has_value(metadata.get("author")))
+    )
+
+
 def extract_pdf_metadata(path):
-    """Read PDF document info and look for a DOI on the first two pages."""
+    """Combine document info with the printed title, byline and publication notice."""
     result = {}
     if not path:
         return result
@@ -116,7 +138,7 @@ def extract_pdf_metadata(path):
         info = reader.metadata or {}
         title = _text(info.get("/Title"))
         author = _text(info.get("/Author"))
-        if title and not PLACEHOLDER_TITLES.match(title):
+        if not _placeholder_title(title):
             result["title"] = title
         if author and not PLACEHOLDER_AUTHORS.match(author):
             authors = [
@@ -125,6 +147,8 @@ def extract_pdf_metadata(path):
             if authors:
                 result["authors"] = authors
         text = "\n".join((page.extract_text() or "") for page in reader.pages[:2])
+        # A DOI in a reference list identifies the cited paper, not this one.
+        text = re.split(r"(?im)^\s*(?:references|bibliography|参考文献)\s*$", text, 1)[0]
         match = DOI.search(text)
         if match:
             doi = normalize_doi(match.group(0))
@@ -132,6 +156,22 @@ def extract_pdf_metadata(path):
                 result["doi"] = doi
     except Exception as error:
         logger.info("PDF metadata extraction skipped for %s: %s", path.name, type(error).__name__)
+    try:
+        from pdf_bibliography import front_matter
+
+        printed = front_matter(path, result.get("title", ""))
+        authors = printed.pop("authors", [])
+        if authors and (not result.get("authors") or
+                        (len(result["authors"]) == 1 and result["authors"][0] in authors)):
+            result["authors"] = authors
+        # Uploaded files have hash-based paths. A short /Title may just be
+        # the original filename abbreviation; prefer a corroborated byline.
+        if authors and len(title) < 6 and len(printed.get("title", "")) > len(title):
+            result["title"] = printed["title"]
+        for field, value in printed.items():
+            result.setdefault(field, value)
+    except Exception as error:
+        logger.info("First page metadata skipped for %s: %s", path.name, type(error).__name__)
     return result
 
 
@@ -166,7 +206,7 @@ def lookup_crossref(doi):
         if name:
             authors.append(name)
     year = None
-    for key in ("published-print", "published-online", "issued", "created"):
+    for key in ("published-print", "published-online", "issued"):
         parts = ((message.get(key) or {}).get("date-parts") or [[None]])
         if parts and parts[0] and parts[0][0]:
             year = parts[0][0]
@@ -236,7 +276,7 @@ def lookup_openalex(doi=None, title=None):
     return {key: value for key, value in result.items() if _has_value(value)}
 
 
-def build_metadata_updates(metadata, path=None, *, overwrite=False):
+def build_metadata_updates(metadata, path=None, *, overwrite=False, online=True):
     """Return only the metadata fields that should be written.
 
     PDF information is the weakest source, OpenAlex adds citation counts and
@@ -255,12 +295,21 @@ def build_metadata_updates(metadata, path=None, *, overwrite=False):
         "" if _placeholder_title(existing.get("title"), filename) else _text(existing.get("title"))
     ) or _text(pdf.get("title")) or _filename_title(filename)
 
-    crossref = lookup_crossref(doi) if doi else {}
-    openalex = lookup_openalex(doi=doi, title=search_title) if doi or search_title else {}
-    if not openalex and doi and search_title:
+    # Never accept the record of a paper merely cited in the opening pages.
+    attempted_doi = bool(online and doi)
+    crossref = lookup_crossref(doi) if doi and online else {}
+    openalex = lookup_openalex(doi=doi, title=search_title) if online and (doi or search_title) else {}
+    if doi and not existing_doi and pdf.get("title") and online:
+        titles = [m["title"] for m in (crossref, openalex) if m.get("title")]
+        if titles and all(title_similarity(pdf["title"], candidate) < .72 for candidate in titles):
+            doi, pdf_doi, crossref, openalex = "", "", {}, {}
+    if not openalex and attempted_doi and search_title:
         # A DOI extracted from a PDF can be a placeholder or include trailing text.
         openalex = lookup_openalex(title=search_title)
 
+    pdf = dict(pdf)
+    if not pdf_doi:
+        pdf.pop("doi", None)
     merged = {}
     origins = {}
     for origin, source in (("pdf", pdf), ("openalex", openalex), ("crossref", crossref)):
@@ -282,11 +331,13 @@ def build_metadata_updates(metadata, path=None, *, overwrite=False):
             )
 
     updates = {}
-    for key in ("title", "authors", "year", "venue", "abstract", "doi", "citation_count"):
+    for key in BIBLIOGRAPHIC_FIELDS:
         if key not in merged:
             continue
         current = existing.get(key)
-        if key == "title" and _placeholder_title(current, filename):
+        if key == "authors" and not _has_value(current):
+            current = existing.get("author")
+        if key == "title" and existing.get("metadata_source") != "manual" and _placeholder_title(current, filename):
             current = None
         if overwrite or not _has_value(current):
             updates[key] = merged[key]
@@ -296,5 +347,6 @@ def build_metadata_updates(metadata, path=None, *, overwrite=False):
         updates["metadata_source"] = "+".join(
             dict.fromkeys(origins[key] for key in updates if key in origins)
         )
+    updates["metadata_extraction_version"] = EXTRACTION_VERSION
     updates["metadata_checked_at"] = datetime.now(timezone.utc).isoformat()
     return updates

@@ -195,7 +195,7 @@ def _edge(paper, entity, kind, proof=None):
 def _paper_entities(db, paper, version, generation):
     from research_discovery import REFERENCE, _reference_source
 
-    for name in paper.get("authors", [])[:6]:
+    for name in paper.get("authors", []):
         if 1 < len(name) <= 80 and name.strip().lower() not in {"unknown", "未知", "匿名"}:
             yield _edge(paper, _entity("author", name), "authored")
 

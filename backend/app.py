@@ -14,7 +14,7 @@ import os
 import json
 import asyncio
 from contextlib import suppress
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 from pathlib import Path
 from functools import lru_cache
 from fastembed import TextEmbedding
@@ -54,7 +54,9 @@ from question_router import plan_question
 from document_reading import prepare_full_context
 from evidence_grounding import quote_span, ground_answer
 from online_papers import public_link, router as online_papers_router
-from metadata_enrichment import build_metadata_updates, normalize_doi
+from metadata_enrichment import (
+    BIBLIOGRAPHIC_FIELDS, build_metadata_updates, metadata_needs_enrichment, normalize_doi,
+)
 from outline import outline_for_document
 from annotations import AnnotationStore
 from research_notes import ResearchNotes, create_notes_router
@@ -494,35 +496,6 @@ metadata_lock = RLock()
 AUTO_METADATA_ENRICHMENT = os.getenv("RAG_AUTO_METADATA", "1") != "0"
 
 
-def _metadata_present(value) -> bool:
-    if isinstance(value, str):
-        return bool(value.strip())
-    if isinstance(value, (list, tuple, dict)):
-        return bool(value)
-    return value is not None
-
-
-def metadata_needs_enrichment(metadata: dict, force: bool = False) -> bool:
-    if metadata.get("metadata_source") == "manual" and force:
-        return False
-    if force:
-        return True
-    checked = metadata.get("metadata_checked_at")
-    if checked:
-        try:
-            when = datetime.fromisoformat(str(checked).replace("Z", "+00:00"))
-            if datetime.now(timezone.utc) - when < timedelta(days=7):
-                return False
-        except ValueError:
-            pass
-    return (
-        not _metadata_present(metadata.get("year"))
-        or not _metadata_present(metadata.get("venue"))
-        or not _metadata_present(metadata.get("doi"))
-        or not (_metadata_present(metadata.get("authors")) or _metadata_present(metadata.get("author")))
-    )
-
-
 def _enrich_document_metadata(doc_id: str, force: bool = False) -> dict | None:
     doc = next((item for item in load_documents_meta() if item.get("id") == doc_id), None)
     if not doc:
@@ -532,21 +505,26 @@ def _enrich_document_metadata(doc_id: str, force: bool = False) -> dict | None:
         return doc
     path = _resolve_doc_path(doc)
     updates = build_metadata_updates(metadata, path, overwrite=force)
-    with metadata_lock:
-        docs = load_documents_meta()
-        target = next((item for item in docs if item.get("id") == doc_id), None)
-        if not target:
+    # Recheck the latest row after slow PDF/API work. Do not overwrite a manual
+    # edit, a file replacement or another document being indexed concurrently.
+    with metadata_lock, catalog.connect() as db, db:
+        db.execute("BEGIN IMMEDIATE")
+        row = db.execute(
+            "SELECT metadata FROM catalog_records WHERE kind='documents' AND id=?", (doc_id,)
+        ).fetchone()
+        if not row:
             return None
-        merged = dict(target.get("metadata", {}))
-        manual = merged.get("metadata_source") == "manual"
-        for key, value in updates.items():
-            if force or not _metadata_present(merged.get(key)):
-                merged[key] = value
-        if manual:
-            # Keep the manual marker so later automatic runs stay field-safe.
-            merged["metadata_source"] = "manual"
-        target["metadata"] = merged
-        save_documents_meta(docs)
+        target = json.loads(row[0])
+        merged = target["metadata"]
+        if any(merged.get(k) != metadata.get(k) for k in ("metadata_updated_at", "path", "metadata_checked_at")):
+            return target
+        if merged.get("metadata_source") == "manual":
+            updates.pop("metadata_source", None)
+        merged.update(updates)
+        db.execute(
+            "UPDATE catalog_records SET metadata=? WHERE kind='documents' AND id=?",
+            (json.dumps(target, ensure_ascii=False), doc_id),
+        )
         return target
 
 
@@ -2317,9 +2295,10 @@ def enrich_documents_metadata(
         candidates = [
             doc for doc in docs
             if (not selected or doc["id"] in selected)
-            and metadata_needs_enrichment(doc.get("metadata", {}), force)
+            and metadata_needs_enrichment(doc.get("metadata", {}), force, retry=bool(selected))
         ]
         batch = candidates[:limit]
+        before = {doc["id"]: doc["metadata"] for doc in batch}
         remaining = max(0, len(candidates) - len(batch))
         updated, failed = [], []
         if batch:
@@ -2331,10 +2310,10 @@ def enrich_documents_metadata(
                 for future, doc_id in futures.items():
                     try:
                         result = future.result()
-                        if result:
-                            updated.append(document_status(result))
-                        else:
+                        if not result:
                             failed.append(doc_id)
+                        elif any(result["metadata"].get(k) != before[doc_id].get(k) for k in BIBLIOGRAPHIC_FIELDS):
+                            updated.append(document_status(result))
                     except Exception:
                         failed.append(doc_id)
         return {
