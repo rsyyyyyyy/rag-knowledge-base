@@ -40,8 +40,38 @@ class EvidenceCoverageTest(TestCase):
         self.assertNotIn('99 小时', answer)
         self.assertNotIn('16 GB', answer)
         self.assertNotIn('- paper.pdf · 实验时长', answer)
-        self.assertNotIn('显存', answer)
+        self.assertIn('显存', answer)
+        self.assertIn('本次未找到直接支持该项的原文', answer)
+        self.assertEqual(answer.count('](#evidence-'), 1)
         self.assertEqual(sources[0]['excerpt'], source['excerpt'])
+
+    def test_comparison_requires_matching_originals_on_both_sides(self):
+        papers = [passage('Reviewers inspect the live process.'),
+                  {**passage('Reviewers retrieve earlier cases.'), 'id': 'other',
+                   'filename': 'other.pdf', 'chunk_id': 'other-chunk'}]
+        items = [EvidenceItem(p['id'], '评估方法', 'method', p['id'], p['filename']) for p in papers]
+        registry = SimpleNamespace(search=SimpleNamespace(ingestion=SimpleNamespace(index_lock=RLock())),
+            current_versions=lambda: {p['id']: ('generation', 'v1') for p in papers})
+
+        def response(claims, wrong_source=False):
+            rows = [{'id': p['id'], 'coverage': 'full', 'facts': [{
+                'text': claims[n], 'passage': 1 if wrong_source else n + 1, 'quote': p['excerpt'],
+            }]} for n, p in enumerate(papers)]
+            return SimpleNamespace(usage=SimpleNamespace(total_tokens=7), choices=[
+                SimpleNamespace(finish_reason='stop', message=SimpleNamespace(content=json.dumps({'items': rows})))])
+
+        for invalid in (False, True):
+            client = Mock()
+            client.chat.completions.create.side_effect = [
+                response(['评审者查看实时过程。', '评审者检索以往案例。']),
+                response(['依据实时过程评估。', '依据历史案例评估。'], invalid)]
+            result, tokens, _ = run_coverage(items, papers, registry, client, 'test', '对比方法')
+            answer, sources = render_coverage(items, result)
+            self.assertEqual(tokens, 14)
+            self.assertEqual([s['id'] for s in sources], ['paper', 'other'])
+            self.assertEqual('依据实时过程评估' in answer, not invalid)
+            self.assertEqual('评审者检索以往案例' in answer, invalid)
+            self.assertIn('[2](#evidence-2)', answer)
 
     def test_partial_item_keeps_its_verified_fact_and_citation(self):
         item = EvidenceItem('item_1', '实验设置', 'experimental setup', 'paper', 'paper.pdf')

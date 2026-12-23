@@ -39,8 +39,9 @@ KNOWN_SECTIONS = (
     (re.compile(r"^致\s*谢"), "致谢"),
     (re.compile(r"^附\s*录"), "附录"),
 )
-NUMBERED = re.compile(r"^(\d{1,2}(?:\.\d{1,2}){0,2})\.?\s*(.+)$")
-CHAPTER = re.compile(r"^(第[一二三四五六七八九十百]+[章节篇])\s*(.*)$")
+NUMBERED = re.compile(r"^(\d{1,2}(?:\.\d{1,2}){0,3})\.?\s*(.+)$")
+APPENDIX_NUMBER = re.compile(r"^([A-Z](?:\.\d{1,2}){0,3})\.?\s+([A-Z㐀-鿿].+)$")
+CHAPTER = re.compile(r"^(第[一二三四五六七八九十百0-9]+[章节篇])\s*(.*)$")
 CHINESE_NUMBERED = re.compile(r"^([一二三四五六七八九十]+)[、.]\s*(.+)$")
 SECOND_NUMBER = re.compile(r"\s+(?=\d{1,2}(?:\.\d{1,2})+\s+[A-Z])")
 ARXIV = re.compile(r"arxiv|vixra|\b\d{4}\.\d{4,5}\b", re.IGNORECASE)
@@ -106,7 +107,7 @@ def parse_heading(value, document_title=""):
     if not title:
         return None
 
-    match = NUMBERED.match(title)
+    match = NUMBERED.match(title) or APPENDIX_NUMBER.match(title)
     if match:
         number, body = match.group(1), match.group(2).strip()
         if len(body) < 2 or not UPPER_OR_CJK.match(body):

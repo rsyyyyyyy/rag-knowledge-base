@@ -5,6 +5,7 @@ UTF-8 bytes are a conservative token budget proxy, independent of provider token
 """
 import re
 import json
+from catalog_questions import markdown_text
 from llm import thinking_options
 import logging
 
@@ -48,7 +49,19 @@ def packs(texts, budget):
         yield '\n---\n'.join(batch)
 
 
-def parse_notes(raw, aliases):
+def overview_coverage(answer, sources, citations):
+    papers = {s['id']: s['filename'] for s in sources if s.get('citation_number')}
+    if len(papers) < 2:
+        return answer
+    cited = {s['id'] for s in citations if s.get('citation_number')} & papers.keys()
+    missing = [markdown_text(name) for doc, name in papers.items() if doc not in cited]
+    report = f'原文引用覆盖了 {len(papers)} 篇可读文献中的 {len(cited)} 篇。'
+    if missing:
+        report += '本次未能给出可核对引用的文献有' + '、'.join(missing) + '。'
+    return (answer.rstrip() + '\n\n' + report).strip()
+
+
+def parse_notes(raw, aliases, by_number=None):
     payload = json.loads(raw or '')
     notes = payload.get('notes') if isinstance(payload, dict) else None
     if not isinstance(notes, list) or not notes:
@@ -66,6 +79,9 @@ def parse_notes(raw, aliases):
         ):
             continue
         originals = dict.fromkeys(aliases[str(n).strip()] for n in numbers)
+        if by_number:
+            names = dict.fromkeys(escape_source_markers(by_number[n]['filename']) for n in originals)
+            text = '《' + '》《'.join(names) + '》' + text
         lines.append(text + ' ' + ' '.join(f'[{n}](#evidence-{n})' for n in originals))
     return lines, len(notes) - len(lines)
 
@@ -131,6 +147,7 @@ def prepare_full_context(sources, question, client, model, budget=DEFAULT_BUDGET
                     '实验数值、限制与反例。概览覆盖研究问题、方法、结果与局限。'
                     '只返回JSON对象 {"notes":[{"text":"阅读笔记", "sources":[1,2]}]}。'
                     '每条笔记sources必须包含支撑它的批内来源编号。text不包含引用链接。'
+                    '每篇文献至少保留一条笔记，不同论文分别记录，text中不重复文件名。'
                     '每条笔记只选1至3个最直接支持的批内来源，禁止堆砌整批来源编号。'
                     '若本批无关，也用一条笔记概括其主题并附对应来源，不猜测缺失事实。'
                     '中间笔记不是原文，不伪造引文。总计约600中文字符。')},
@@ -152,7 +169,7 @@ def prepare_full_context(sources, question, client, model, budget=DEFAULT_BUDGET
                 try:
                     if not raw or getattr(response.choices[0], 'finish_reason', None) == 'length':
                         raise ValueError('empty or truncated')
-                    lines, rejected = parse_notes(raw, aliases)
+                    lines, rejected = parse_notes(raw, aliases, by_number if report['documents'] > 1 else None)
                     if lines and not rejected:
                         best = lines
                         break
@@ -185,9 +202,18 @@ def prepare_full_context(sources, question, client, model, budget=DEFAULT_BUDGET
     if len(labeled.encode('utf-8')) <= budget:
         context = labeled
     selected = dict.fromkeys(a for a, b in CITATION.findall(context) if a == b)
-    for number in selected:
+    # Restore a primary passage for papers omitted by reduction before expanding other quotes.
+    represented = {by_number[n]['id'] for n in selected}
+    missing = {}
+    for number, source in by_number.items():
+        if source['id'] not in represented:
+            missing.setdefault(source['id'], number)
+    for number in [*missing.values(), *selected]:
         original = '\n【原文核验片段】\n' + render_source(by_number[number])
         if len((context + original).encode('utf-8')) <= budget:
             context += original
             report['verification_passages'] += 1
+            represented.add(by_number[number]['id'])
+    if len(represented) < report['documents']:
+        report['partial'] = True
     return context, tokens, report

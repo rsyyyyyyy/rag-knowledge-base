@@ -67,7 +67,8 @@ def saved_key(url):
         return ""
     try:
         entry = win32cred.CredRead(TARGET, win32cred.CRED_TYPE_GENERIC, 0)
-        return entry["CredentialBlob"].decode("utf-16-le").strip()
+        blob = entry["CredentialBlob"]
+        return (blob if isinstance(blob, str) else blob.decode("utf-16-le")).strip()
     except (CredentialError, OSError, UnicodeError, KeyError):
         return ""
 
@@ -78,9 +79,10 @@ def _remember(key):
     try:
         win32cred.CredWrite({
             "Type": win32cred.CRED_TYPE_GENERIC, "TargetName": TARGET, "UserName": "DeepSeek",
-            "CredentialBlob": key.encode("utf-16-le"), "Persist": win32cred.CRED_PERSIST_LOCAL_MACHINE,
+            # pywin32 expects Unicode on write and returns UTF-16LE bytes on read.
+            "CredentialBlob": key, "Persist": win32cred.CRED_PERSIST_LOCAL_MACHINE,
         }, 0)
-    except (CredentialError, OSError):
+    except (CredentialError, OSError, TypeError):
         raise HTTPException(503, "Windows 凭据保存失败，请取消勾选后再试。") from None
 
 

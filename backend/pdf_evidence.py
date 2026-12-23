@@ -5,6 +5,8 @@ import unicodedata
 from functools import lru_cache
 from statistics import median
 
+from outline import APPENDIX_NUMBER, parse_heading
+
 import tiktoken
 from collections import Counter
 from math import atan2, degrees
@@ -61,7 +63,7 @@ def reading_chars(page, box):
     return chars, box, 0
 
 
-PARSER_VERSION = "paragraph-spans-v3"
+PARSER_VERSION = "paragraph-spans-v4"
 
 
 @lru_cache(maxsize=1)
@@ -73,12 +75,13 @@ def token_count(text):
     return len(tokenizer().encode(text, disallowed_special=()))
 
 
-def reading_blocks(chars, box):
+def reading_blocks(chars, box, *, stable_gutter=False):
     """Infer a real column gutter from repeated whitespace, not a fixed center band."""
     left, _, right, _ = box
     width = right - left
     rows = cluster_objects(chars, "top", tolerance=3)
     candidates = []
+    gaps = []
     for row in rows:
         glyphs = sorted((c for c in row if c["text"].strip()), key=lambda c: c["x0"])
         for lhs, rhs in zip(glyphs, glyphs[1:]):
@@ -86,10 +89,24 @@ def reading_blocks(chars, box):
             if (left + width * .35 < middle < left + width * .65
                     and rhs["x0"] - lhs["x1"] > max(10, lhs["size"] * 1.2)):
                 candidates.append(middle)
+                gaps.append((lhs["x1"], rhs["x0"]))
     if len(candidates) < 3:
         yield chars
         return
     cut = median(candidates)
+    if stable_gutter:
+        # Ragged lines can bias the median midpoint into the opposite column.
+        # Prefer the cut supported by the most rows, away from both glyph edges.
+        center = (left + right) / 2
+        def support(x):
+            return sum(lo + 4 <= x <= hi - 4 for lo, hi in gaps)
+        cut = max(range(round(left + width*.35), round(left + width*.65) + 1),
+                  key=lambda x: (support(x), -abs(x-center)))
+        if support(center) >= .8 * support(cut):
+            cut = center
+        if support(cut) < 3:
+            yield chars
+            return
     first, second, spanning = [], [], []
     for row in rows:
         visible = [c for c in row if c["text"].strip()]
@@ -113,12 +130,49 @@ def reading_blocks(chars, box):
     if second: yield second
 
 
-def _heading(line, body_size):
+def _emphasized(line, body_size):
+    chars = [c for c in line["chars"] if c["text"].strip()]
+    return bool(chars) and (median(c["size"] for c in chars) > body_size * 1.08 or
+        sum(bool(re.search(r"bold|medi|demi", c.get("fontname", ""), re.I))
+            for c in chars) >= .8 * len(chars))
+
+
+def _heading(line, body_size, *, appendix=False):
+    """Require both a plausible outline entry and consistent typography."""
     text = line["text"].strip()
-    size = median(c["size"] for c in line["chars"]) if line["chars"] else body_size
-    return len(text) < 180 and (size > body_size * 1.15 or (
-        len(text.split()) <= 12 and not re.search(r'[。.!?;；,-]$', text) and bool(re.match(
-        r"^(?:[1-9]\d?(?:\.\d{1,2}){0,3}[.\s]+[A-Z\u4e00-\u9fff]|abstract\b|introduction\b|conclusions?\b|references\b|摘要|引言|结论|参考文献)", text, re.I))))
+    if not text or re.search(r'[。.!?;；,:：-]$|(?:\.\s*){3}', text):
+        return False
+    parsed = parse_heading(text)
+    if not parsed:
+        return False
+    size = median(c["size"] for c in line["chars"])
+    if size < body_size * .85:
+        return False
+    if text[0].isdigit():
+        if not re.match(r"^[1-9]\d?(?:\.\d{1,2}){0,3}(?:\.\s*|\s+|(?=[㐀-鿿]))[A-Z㐀-鿿]", text):
+            return False
+        return len(text.split()) <= 16 and (not appendix or _emphasized(line, body_size))
+    if APPENDIX_NUMBER.match(text):
+        return appendix and _emphasized(line, body_size)
+    if re.match(r"^(第.+[章节篇]|[一二三四五六七八九十]+[、.])", text):
+        return True
+    # Avoid turning the second line of a paper title into e.g. "Evaluation".
+    return (text.casefold() == parsed[0].casefold() or
+            (len(text.split()) <= 6 and size < body_size * 1.45 and _emphasized(line, body_size)))
+
+
+def _wraps_heading(previous, line, body_size):
+    """Allow a wrapped title only with a matching, distinctive font."""
+    if line["top"] - previous["bottom"] > body_size * .55:
+        return False
+    if not _emphasized(previous, body_size) or not _emphasized(line, body_size):
+        return False
+    def style(row):
+        return Counter((c.get("fontname"), round(c["size"], 1))
+                       for c in row["chars"] if c["text"].strip()).most_common(1)[0][0]
+    return (style(previous) == style(line)
+            and not re.match(r"^(?:\d|[A-Z]\.\d|[•(])", line["text"])
+            and len(line["text"].split()) <= 12)
 
 
 def _line_map(line, text, box, turns):
@@ -173,6 +227,7 @@ def extract_pdf_chunks(path: Path, chunk_size: int = 384):
     Each output is page-local. Source mappings remain on exact extracted text.
     """
     section = ""
+    appendix = False
     font_counts = Counter()
     with pdfplumber.open(path) as pdf:
         for page_index, page in enumerate(pdf.pages):
@@ -182,13 +237,22 @@ def extract_pdf_chunks(path: Path, chunk_size: int = 384):
                 box = (max(left, cl), max(top, ct), min(right, cr), min(bottom, cb))
                 if box[2] <= box[0] or box[3] <= box[1]: continue
                 chars, read_box, turns = reading_chars(page.crop(box), box)
-                if not chars: continue
+                # Marginal arXiv stamps are rotated and otherwise join body lines.
+                margin = [c for c in chars if not c.get("upright", True)
+                          and c["x1"] <= read_box[0] + (read_box[2]-read_box[0]) * .09]
+                if margin and "arxiv:" in "".join(c["text"] for c in sorted(
+                        margin, key=lambda c: -c["top"])).lower():
+                    stamp = {id(c) for c in margin}
+                    chars = [c for c in chars if id(c) not in stamp]
+                if not any(c["text"].strip() for c in chars): continue
                 font_counts.update(round(c['size'], 1) for c in chars if c['text'].strip())
                 body_size = font_counts.most_common(1)[0][0]
                 tables = page.find_tables() if not turns else []
+                # Dotted leaders mark contents pages, not section destinations.
+                contents = len(re.findall(r"(?:\.\s*){5,}\d+", "".join(c["text"] for c in chars))) >= 3
                 elements = []
-                for block_index, block in enumerate(reading_blocks(chars, read_box)):
-                    lines = chars_to_textmap(block).extract_text_lines(strip=True, return_chars=True)
+                for block_index, block in enumerate(reading_blocks(chars, read_box, stable_gutter=True)):
+                    lines = chars_to_textmap(block, x_tolerance_ratio=0.13).extract_text_lines(strip=True, return_chars=True)
                     current, kind, table_index = [], "paragraph", None
                     def flush():
                         if current:
@@ -203,18 +267,28 @@ def extract_pdf_chunks(path: Path, chunk_size: int = 384):
                         table = next((i for i, t in enumerate(tables) if
                             t.bbox[0] <= (line["x0"]+line["x1"])/2 <= t.bbox[2] and
                             t.bbox[1] <= (line["top"]+line["bottom"])/2 <= t.bbox[3]), None)
-                        new_kind = "table" if table is not None else "heading" if _heading(line, body_size) else "paragraph"
+                        heading = not contents and _heading(line, body_size, appendix=appendix)
+                        if heading and (table is None or
+                                        (text[0].isdigit() and _emphasized(line, body_size))):
+                            new_kind = "heading"
+                            if re.match(r"^(references?|appendix|appendices)\b|^(参考文献|附录)", text, re.I):
+                                appendix = True
+                        else:
+                            new_kind = "table" if table is not None else "paragraph"
+                        if (kind == "heading" and new_kind == "paragraph"
+                                and _wraps_heading(previous, line, body_size)
+                                and parse_heading(f"{section} {text}")):
+                            section = f"{section} {text}"
+                            current.append(line)
+                            previous = line
+                            continue
                         paragraph_break = previous and new_kind == "paragraph" and (
                             line["top"] - previous["bottom"] > body_size * .65 or
                             (abs(line["x0"]-previous["x0"]) > body_size * .9 and
                              re.search(r"[。.!?;；]$", previous["text"])))
-                        heading_break = new_kind == 'heading' and previous and (
-                            line['top']-previous['bottom'] > body_size * .8 or
-                            abs(median(c['size'] for c in line['chars']) - median(c['size'] for c in previous['chars'])) > body_size * .15)
-                        continued_heading = bool(current and kind == new_kind == 'heading' and not heading_break)
-                        if current and (new_kind != kind or table != table_index or paragraph_break or heading_break):
+                        if current and (new_kind != kind or table != table_index or paragraph_break or new_kind == "heading"):
                             flush()
-                        if new_kind == "heading": section = section + ' ' + text if continued_heading else text
+                        if new_kind == "heading": section = text
                         kind, table_index = new_kind, table
                         current.append(line)
                         previous = line

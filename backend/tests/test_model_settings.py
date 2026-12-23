@@ -120,6 +120,15 @@ class SettingsTests(TestCase):
         self.assertEqual(self.client.delete(self.path, headers=self.headers).status_code, 200)
         self.assertFalse(llm.all_specs())
 
+    def test_vault_write_error_preserves_active_key(self):
+        os.environ["DEEPSEEK_API_KEY"] = "existing-test-key"
+        self.vault.CredWrite.side_effect = TypeError("invalid credential type")
+        response = self.client.post(self.path, headers=self.headers, json={**self.body, "remember": True})
+        self.assertEqual(response.status_code, 503)
+        self.assertIn("凭据保存失败", response.json()["detail"])
+        self.assertNotIn(self.body["key"], response.text)
+        self.assertEqual(os.environ["DEEPSEEK_API_KEY"], "existing-test-key")
+
     def test_vault_requires_opt_in_and_only_loads_for_official_host(self):
         self.remote.return_value = httpx.Response(200, json={"data": [{"id": "deepseek-v4-flash"}]})
         r = self.client.post(self.path, headers=self.headers, json={**self.body, "remember": True})
@@ -127,7 +136,9 @@ class SettingsTests(TestCase):
         self.assertEqual(llm.all_specs()[0].model, "deepseek-v4-flash")
         self.vault.CredWrite.assert_called_once()
         self.vault.CredRead.side_effect = None
-        self.vault.CredRead.return_value = self.vault.CredWrite.call_args.args[0]
+        written = self.vault.CredWrite.call_args.args[0]["CredentialBlob"]
+        self.assertEqual(written, self.body["key"])
+        self.vault.CredRead.return_value = {"CredentialBlob": written.encode("utf-16-le")}
         self.assertEqual(settings.saved_key(settings.OFFICIAL), self.body["key"])
         self.assertEqual(settings.saved_key("https://api.deepseek.com.example.org"), "")
         self.assertNotIn(self.body["key"], r.text)

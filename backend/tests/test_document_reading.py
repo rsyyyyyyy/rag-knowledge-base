@@ -4,7 +4,7 @@ from types import SimpleNamespace
 from unittest import TestCase
 from unittest.mock import Mock
 
-from document_reading import prepare_full_context, packs
+from document_reading import prepare_full_context, packs, overview_coverage
 
 
 def source(n, text):
@@ -13,6 +13,21 @@ def source(n, text):
 
 
 class FullDocumentReadingTest(TestCase):
+    def test_overview_keeps_names_and_distinguishes_read_from_cited(self):
+        first = source(1, 'A' * 3000)
+        second = dict(source(2, 'B' * 3000), id='other', filename='other.pdf')
+        client = Mock()
+        client.chat.completions.create.return_value = SimpleNamespace(usage=None, choices=[
+            SimpleNamespace(finish_reason='stop', message=SimpleNamespace(
+                content=json.dumps({'notes': [{'text': 'method', 'sources': [1]}]})))])
+        text, _, _ = prepare_full_context([first, second], '总结', client, 'test', budget=4096)
+        self.assertIn('《paper.pdf》method', text)
+        self.assertIn('《other.pdf》method', text)
+        answer = overview_coverage('综述', [first, second], [first, first])
+        self.assertIn('2 篇可读文献中的 1 篇', answer)
+        self.assertIn('other.pdf', answer)
+        self.assertNotIn('paper.pdf', answer)
+
     def test_short_document_includes_end_without_model_call(self):
         sources = [source(1, 'Introduction'), source(2, 'The final result is 73.')]
         client = Mock()

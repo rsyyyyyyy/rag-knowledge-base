@@ -7,6 +7,7 @@ from PyPDF2 import PdfWriter
 from PyPDF2.generic import DecodedStreamObject, DictionaryObject, NameObject
 
 from evidence_grounding import quote_span
+from document_structure import build_sections
 from pdf_evidence import extract_pdf_chunks, token_count, PARSER_VERSION, _line_map
 
 
@@ -29,6 +30,49 @@ def layout_pdf(path, lines, graphics='', rotate=0):
 
 
 class PdfStructureTest(TestCase):
+    def parse_lines(self, lines, graphics=''):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'paper.pdf'
+            layout_pdf(path, lines, graphics)
+            rows = [(str(i), t, m) for i, (t, m) in enumerate(extract_pdf_chunks(path))]
+            sections = build_sections('doc', 'version', 'gen', rows)[0]
+            return rows, sections
+
+    def test_adjacent_headings_and_wrapped_title(self):
+        rows, sections = self.parse_lines([
+            (50, 740, 12, '4 Evaluation'), (50, 725, 12, '4.1 Experimental'),
+            (75, 711, 12, 'Setup'), (50, 690, 10, 'We compare models on a held out dataset. ' * 2),
+            (50, 670, 12, '4.2 Results'), (50, 650, 10, '0.3 F1 behind the strongest baseline')])
+        self.assertEqual([s['title'] for s in sections], ['4 Evaluation', '4.1 Experimental Setup', '4.2 Results'])
+        self.assertEqual(sections[1]['parent_id'], sections[0]['id'])
+        self.assertEqual(sections[2]['parent_id'], sections[0]['id'])
+        self.assertIn('Experimental\nSetup', rows[1][1])
+
+    def test_ragged_columns_and_section_order(self):
+        lines = [(60, 750, 12, '4.3 Left'), (350, 770, 12, '4.4 Right')]
+        for i in range(10):
+            lines.extend([(60, 720-14*i, 10, 'Short line here'),
+                          (350, 720-14*i, 10, 'Another line here')])
+        lines += [(60, 550, 10, 'Long line ' * 5), (350, 550, 12, '5 Analysis')]
+        rows, sections = self.parse_lines(lines)
+        self.assertEqual([s['title'] for s in sections], ['4.3 Left', '4.4 Right', '5 Analysis'])
+        self.assertIn('Long line ' * 4, rows[0][1])
+
+    def test_spacing_from_glyph_gap_preserves_word_coordinates(self):
+        rows, _ = self.parse_lines([(50, 700, 10, 'Hello'), (75, 700, 10, 'world')])
+        _, text, meta = rows[0]
+        self.assertEqual(text, 'Hello world')
+        words = json.loads(meta['source_map_json'])[0]['words']
+        self.assertEqual([text[w['start']:w['end']] for w in words], ['Hello', 'world'])
+
+    def test_appendix_hierarchy_and_numbered_prose(self):
+        _, sections = self.parse_lines([
+            (50, 740, 12, 'References'), (50, 710, 10, '1. Question: Does this happen'),
+            (50, 680, 12, 'A Further Work'), (50, 660, 12, 'A.1 Dataset'),
+            (50, 640, 10, 'Several training examples are provided in this section for clarity.')])
+        self.assertEqual([s['title'] for s in sections], ['References', 'A Further Work', 'A.1 Dataset'])
+        self.assertEqual(sections[-1]['parent_id'], sections[1]['id'])
+
     def test_ligatures_align_exactly_and_other_mismatches_degrade_to_line(self):
         chars=[{'text':text,'x0':index*6,'x1':(index+1)*6,'top':10,'bottom':20}
                for index,text in enumerate(['\ufb01','n','e',' ','r','e','s','u','l','t'])]

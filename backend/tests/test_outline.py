@@ -19,6 +19,11 @@ class OutlineHeadingTest(TestCase):
         self.assertEqual(parse_heading("摘要"), ("摘要", 1))
         self.assertEqual(parse_heading("第一章 绪论"), ("第一章 绪论", 1))
 
+    def test_nested_and_chinese_numbering(self):
+        self.assertEqual(parse_heading("2.3.1.2 Results"), ("2.3.1.2 Results", 4))
+        self.assertEqual(parse_heading("第2章 实验分析"), ("第2章 实验分析", 1))
+        self.assertEqual(parse_heading("A.1. Datasets"), ("A.1 Datasets", 2))
+
     def test_noise_is_rejected(self):
         self.assertIsNone(parse_heading("6202 yaM 13"))
         self.assertIsNone(parse_heading("1v58310.6062:viXra"))
