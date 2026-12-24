@@ -67,7 +67,6 @@ export default function SmartReading({ documentId, versionId, onSelectPassage, o
   const [error, setError] = useState('');
   const [revision, refresh] = useState(0);
   const request = useRef<AbortController | null>(null);
-  const pane = useRef<HTMLElement>(null);
   const generation = tree?.generation;
   const processing = profile?.state === 'queued' || profile?.state === 'processing';
   const result = section ? chapter : profile?.artifact;
@@ -107,7 +106,6 @@ export default function SmartReading({ documentId, versionId, onSelectPassage, o
     setError('');
     if (section !== id) setChapter(undefined);
     setSection(id);
-    pane.current?.scrollIntoView({ block: 'start' });
   }
   async function generate() {
     const controller = new AbortController();
@@ -127,25 +125,32 @@ export default function SmartReading({ documentId, versionId, onSelectPassage, o
     } finally { if (!controller.signal.aborted) setBusy(false); }
   }
 
-  return <section ref={pane} aria-label="智能阅读" className="space-y-3 text-gray-900 dark:text-gray-100">
-    <label className="block text-xs text-gray-500">阅读范围
-      <select value={section} disabled={busy} onChange={e => choose(e.target.value)}
-        className="mt-2 block w-full truncate rounded-lg border border-gray-200 bg-white p-2 text-sm text-gray-800 dark:border-slate-600 dark:bg-slate-800 dark:text-gray-100">
+  const selectedTitle = tree?.sections.find(item => item.id === section)?.title;
+  const waiting = !section && profile?.state === 'not_ready';
+  const generating = busy || (!section && processing);
+  const loading = section ? chapter === undefined && !error : !profile;
+  const action = result ? '重新生成' : section ? '生成本章总结' : '生成全文卡片';
+  return <section aria-label="智能阅读" className="space-y-3 text-gray-900 dark:text-gray-100">
+    <div className="flex items-center gap-2">
+      <select aria-label="阅读范围" title={selectedTitle ? displayHeading(selectedTitle) : '整篇论文'}
+        value={section} disabled={busy} onChange={e => choose(e.target.value)}
+        className="h-8 min-w-0 flex-1 cursor-pointer truncate rounded-lg border border-gray-200 bg-white px-2 text-[13px] text-gray-800 hover:border-brand-400 dark:border-slate-600 dark:bg-slate-800 dark:text-gray-100">
         <option value="">整篇论文</option>
         {readableSections(tree?.sections ?? [], outline).map(s => <option key={s.id} value={s.id}>{'　'.repeat(Math.min(4, Math.max(0, s.level - 1)))}{displayHeading(s.title)}</option>)}
       </select>
-    </label>
+      {!waiting && !generating && !loading && (
+        <button type="button" className={actionStyle + ' h-8 shrink-0'} onClick={() => void generate()}>
+          {action}
+        </button>
+      )}
+    </div>
     {error && <p role="alert" className="text-xs text-red-600">{error}</p>}
     {!section && profile?.error && <p role="alert" className="text-xs text-red-600">{profile.error}</p>}
-      {!section && profile?.state === 'not_ready' ? <p className="text-xs">等待文献解析完成…</p>
-        : busy || (!section && processing) ? <p role="status" className="text-sm text-brand-600">
-          {section ? '正在生成本章总结…' : profile?.state === 'queued' ? '论文卡片正在排队…' : '正在阅读全文并校验引句…'}</p>
-        : (section ? chapter === undefined && !error : !profile) ? <p className="text-xs">正在读取…</p>
-        : <div className="flex items-center justify-between gap-3">
-          <p className="text-xs text-gray-500">{result ? '点击上标页码查看原文' : section ? '按需生成，包含下级章节。' : '尚未生成全文卡片'}</p>
-          <button type="button" className={actionStyle + ' shrink-0'} onClick={() => void generate()}>
-            {result ? '重新生成' : section ? '生成本章总结' : '生成全文卡片'}</button>
-        </div>}
-      {result && <Card key={documentId + ':' + section} value={result} chapter={!!section} select={onSelectPassage} />}
+    {waiting ? <p className="text-xs">等待文献解析完成…</p>
+      : generating ? <p role="status" className="text-xs text-brand-600">
+        {section ? '正在生成本章总结…' : profile?.state === 'queued' ? '论文卡片正在排队…' : '正在阅读全文并校验引句…'}</p>
+      : loading ? <p className="text-xs">正在读取…</p>
+      : !result && !error && <p className="text-xs text-gray-500">{section ? '按需生成，包含下级章节。' : '尚未生成全文卡片'}</p>}
+    {result && <Card key={documentId + ':' + section} value={result} chapter={!!section} select={onSelectPassage} />}
   </section>;
 }

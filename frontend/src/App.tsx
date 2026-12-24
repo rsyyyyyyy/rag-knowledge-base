@@ -30,6 +30,7 @@ const PdfReferencePreview = React.lazy(() => import('./components/PdfReferencePr
 const ResearchWorkspace = React.lazy(() => import('./components/ResearchWorkspace'));
 const VisualReading = React.lazy(() => import('./components/VisualReading'));
 const noPdfSources: Source[] = [];
+const readerTabStyle = 'rounded-md px-2 py-1.5 text-xs font-medium text-gray-500 hover:bg-gray-100 aria-pressed:bg-brand-100 aria-pressed:text-brand-700 dark:text-slate-400 dark:hover:bg-slate-800 dark:aria-pressed:bg-brand-900/30 dark:aria-pressed:text-brand-300';
 
 function clampSummaryWidth(width: number) {
   return Math.max(16, Math.min(40, width));
@@ -157,7 +158,9 @@ function App() {
   const [folders, setFolders] = useState<Folder[]>([]);
   const [selectedDocument, setSelectedDocument] = useState<Document | null>(null);
   const [selectedFolder, setSelectedFolder] = useState<string | null>(null);
-  const [currentFolderPath, setCurrentFolderPath] = useState<string[]>([]); // 面包屑路径
+  const activeFolder = folders.find(folder => folder.id === selectedFolder);
+  const folderSearchRequest = useRef(0);
+  const [folderBusy, setFolderBusy] = useState(false);
   const [documentView, setDocumentView] = useState<DocumentViewResponse | null>(null);
   const [documentViewLoading, setDocumentViewLoading] = useState(false);
   const [documentViewError, setDocumentViewError] = useState('');
@@ -373,23 +376,24 @@ function App() {
 
   // 创建文件夹
   const handleCreateFolder = async () => {
+    if (folderBusy) return;
     if (!newFolderName.trim()) {
       message.warning('请输入文件夹名称');
       return;
     }
 
     try {
-      await createFolder(newFolderName, null);
-      // 重新加载所有文件夹
-      const folderList = await getFolders();
-      setFolders(folderList);
+      setFolderBusy(true);
+      const { folder } = await createFolder(newFolderName.trim(), null);
+      setFolders(current => [...current, folder]);
+      void handleFolderSelect(folder.id);
       setNewFolderName('');
       setIsFolderModalOpen(false);
       message.success('文件夹创建成功');
     } catch (error) {
       console.error('Error creating folder:', error);
       message.error(`创建文件夹失败：${error instanceof Error ? error.message : '未知错误'}`);
-    }
+    } finally { setFolderBusy(false); }
   };
 
   // 切换文件夹
@@ -397,74 +401,9 @@ function App() {
     // 如果folderId为null，选择默认文件夹
     const targetFolderId = folderId || (folders.find(f => f.name === '默认文件夹')?.id || null);
     setSelectedFolder(targetFolderId);
-    // 更新面包屑路径
-    if (targetFolderId) {
-      // 构建面包屑路径
-      const path: string[] = [];
-      let currentId: string | null = targetFolderId;
-      while (currentId) {
-        const folder = folders.find(f => f.id === currentId);
-        if (folder) {
-          path.unshift(folder.name);
-          currentId = folder.parent_id;
-        } else {
-          break;
-        }
-      }
-      setCurrentFolderPath(path);
-    } else {
-      setCurrentFolderPath([]);
-    }
-    // 重新加载文件列表
+    setSelectedDocuments([]);
+    setDocumentPage(1);
     await handleSearch(targetFolderId);
-  };
-
-
-
-  // 文件夹列表组件
-  const FolderList = () => {
-    return (
-      <div className="space-y-1">
-        {folders.map((folder) => (
-          <div key={folder.id} className="relative">
-            <button
-              className={`w-full flex items-center justify-between space-x-3 px-3 py-2 rounded-lg transition-all ${selectedFolder === folder.id ? 'bg-brand-100 dark:bg-brand-900/30 text-brand-600 dark:text-brand-400' : 'text-gray-600 dark:text-slate-400 hover:bg-gray-200/50 dark:hover:bg-slate-800'}`}
-              onClick={() => handleFolderSelect(folder.id)}
-            >
-              <div className="flex items-center space-x-3">
-                <Icon
-                  icon="solar:folder-bold"
-                  className={`${selectedFolder === folder.id ? 'text-brand-600 dark:text-brand-400' : 'text-gray-600 dark:text-slate-400'}`}
-                />
-                <span className="font-medium truncate">{folder.name}</span>
-              </div>
-              <div className="flex items-center space-x-1">
-                <button
-                  className={`p-1 rounded transition-colors ${selectedFolder === folder.id ? 'hover:bg-brand-200 dark:hover:bg-brand-900/50' : 'hover:bg-gray-300 dark:hover:bg-slate-700'}`}
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    handleRenameFolder(folder.id, folder.name);
-                  }}
-                  title="重命名"
-                >
-                  <Icon icon="solar:pen-line-duotone" className="text-sm" />
-                </button>
-                <button
-                  className={`p-1 rounded transition-colors ${selectedFolder === folder.id ? 'hover:bg-brand-200 dark:hover:bg-brand-900/50' : 'hover:bg-gray-300 dark:hover:bg-slate-700'}`}
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    handleDeleteFolder(folder.id);
-                  }}
-                  title="删除"
-                >
-                  <Icon icon="solar:trash-bin-line-duotone" className="text-sm" />
-                </button>
-              </div>
-            </button>
-          </div>
-        ))}
-      </div>
-    );
   };
 
   // 文件夹选择组件
@@ -527,13 +466,14 @@ function App() {
   // 执行文件夹删除
   const handleDeleteFolderSubmit = async () => {
     try {
+      if (folderBusy || folders.find(f => f.id === deleteFolderId)?.name === '默认文件夹') return;
+      setFolderBusy(true);
       await deleteFolder(deleteFolderId);
       // 重新加载所有文件夹
       const folderList = await getFolders();
       setFolders(folderList);
       if (selectedFolder === deleteFolderId) {
-        setSelectedFolder(null);
-        setCurrentFolderPath([]);
+        void handleFolderSelect(folderList.find(f => f.name === '默认文件夹')?.id ?? folderList[0]?.id ?? null);
       }
       setIsDeleteModalOpen(false);
       message.success('文件夹删除成功');
@@ -551,7 +491,7 @@ function App() {
       } else {
         message.error('删除文件夹失败：未知错误');
       }
-    }
+    } finally { setFolderBusy(false); }
   };
 
   // 切换文件选择状态
@@ -1039,6 +979,7 @@ function App() {
 
   // 搜索文件
   const handleSearch = async (folderId?: string | null) => {
+    const request = ++folderSearchRequest.current;
     try {
       const effectiveFolderId = folderId !== undefined ? folderId : selectedFolder;
       // 当folderId为空字符串或null时，不传递folder_id参数
@@ -1049,7 +990,7 @@ function App() {
         sortBy,
         sortOrder
       );
-      setDocuments(results);
+      if (request === folderSearchRequest.current) setDocuments(results);
     } catch (error) {
       console.error('Error searching documents:', error);
       message.error(`搜索文件失败：${error instanceof Error ? error.message : '未知错误'}`);
@@ -1443,14 +1384,17 @@ function App() {
     return () => window.removeEventListener('keydown', handleUndoShortcut);
   }, [isDrawerOpen, undoAnnotation]);
 
+  const inActiveFolder = (doc: Document) => !selectedFolder || doc.metadata.folder_id === selectedFolder ||
+    (doc.metadata.folder_id == null && activeFolder?.name === '默认文件夹');
+  const folderDocuments = documents.filter(inActiveFolder);
   const documentStats = {
-    total: documents.length,
-    searchable: documents.filter(doc => doc.metadata.searchable || doc.metadata.status === 'parsed').length,
-    pending: documents.filter(doc => isIngestionPending(doc.metadata.status)).length,
-    failed: documents.filter(doc => doc.metadata.status === 'failed' || doc.metadata.status === 'no_text_extracted').length,
+    total: folderDocuments.length,
+    searchable: folderDocuments.filter(doc => doc.metadata.searchable || doc.metadata.status === 'parsed').length,
+    pending: folderDocuments.filter(doc => isIngestionPending(doc.metadata.status)).length,
+    failed: folderDocuments.filter(doc => doc.metadata.status === 'failed' || doc.metadata.status === 'no_text_extracted').length,
   };
-  const listedDocuments = filterType === 'recent' ? recentDocuments
-    : filterType === 'favorite' ? favoriteDocuments : documents;
+  const listedDocuments = filterType === 'recent' ? recentDocuments.filter(inActiveFolder)
+    : filterType === 'favorite' ? favoriteDocuments.filter(inActiveFolder) : folderDocuments;
   const filteredDocuments = listedDocuments.filter(doc => (
     statusFilter === 'all' ? true
       : statusFilter === 'pending' ? isIngestionPending(doc.metadata.status)
@@ -1977,43 +1921,39 @@ function App() {
                 </div>
               </div>
 
-              {/* 面包屑导航 */}
-              <div className="px-6 py-2 border-b border-gray-200 dark:border-slate-800 bg-gray-50 dark:bg-slate-900/50">
-                <div className="flex items-center space-x-2">
-                  {currentFolderPath.length > 0 ? (
-                    currentFolderPath.map((folderName, index) => (
-                      <React.Fragment key={index}>
-                        {index > 0 && <Icon icon="solar:chevron-right-bold" className="text-sm text-gray-400" />}
-                        <span className="text-sm">{folderName}</span>
-                      </React.Fragment>
-                    ))
-                  ) : (
-                    <span className="text-sm text-brand-600">默认文件夹</span>
-                  )}
-                </div>
-              </div>
-
-              <div className="flex-1 bg-gray-100 dark:bg-slate-900 p-4 md:p-6 overflow-auto">
-                <div className="mx-auto grid max-w-7xl gap-4 lg:grid-cols-[14rem_minmax(0,1fr)] lg:items-start">
-                  {/* 文件夹管理 */}
-                  <aside className="h-fit rounded-xl border border-gray-200 bg-white p-3 shadow-md md:p-4 lg:sticky lg:top-0 dark:border-slate-700 dark:bg-slate-800">
-                    <div className="flex items-center justify-between mb-4">
-                      <h4 className="text-sm font-bold flex items-center space-x-2">
-                        <Icon icon="solar:folder-bold" className="text-brand-600" />
-                        <span>文件夹</span>
-                      </h4>
-                      <button
-                        className="text-brand-600 hover:text-brand-700 transition-colors"
-                        onClick={() => setIsFolderModalOpen(true)}
-                      >
-                        <Icon icon="solar:folder-add-bold" className="transition-transform hover:scale-110" />
+              <nav aria-label="文件夹管理" className="flex shrink-0 flex-wrap items-center gap-x-4 gap-y-2 border-b border-slate-200 bg-white px-4 py-2 dark:border-slate-800 dark:bg-slate-900 md:px-6">
+                <div className="flex min-w-0 flex-[1_1_18rem] items-center gap-3">
+                  <span className="shrink-0 text-xs font-medium text-slate-500 dark:text-slate-400">文件夹</span>
+                  <div className="flex max-h-24 min-w-0 flex-wrap gap-1.5 overflow-auto">
+                    {folders.map(folder => (
+                      <button key={folder.id} type="button" aria-pressed={folder.id === selectedFolder}
+                        title={folder.name} onClick={() => handleFolderSelect(folder.id)}
+                        className="flex max-w-full items-center gap-1.5 rounded-lg px-3 py-2 text-sm font-medium text-slate-600 hover:bg-slate-100 aria-pressed:bg-brand-50 aria-pressed:text-brand-700 dark:text-slate-300 dark:hover:bg-slate-800 dark:aria-pressed:bg-brand-900/40 dark:aria-pressed:text-brand-300">
+                        <svg width="16" height="16" viewBox="0 0 24 24" className="shrink-0" aria-hidden="true" fill={selectedFolder === folder.id ? 'currentColor' : 'none'} stroke="currentColor" strokeWidth="1.7" strokeLinejoin="round">
+                          <path d="M2 6a2 2 0 0 1 2-2h6l2 3h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2Z" />
+                        </svg>
+                        <span className="max-w-56 truncate">{folder.name}</span>
                       </button>
-                    </div>
-                    <div className="space-y-2">
-                      <FolderList />
-                    </div>
-                  </aside>
+                    ))}
+                  </div>
+                </div>
+                <div className="ml-auto flex flex-wrap items-center gap-1 text-xs font-medium">
+                  <button type="button" disabled={!activeFolder} onClick={() => activeFolder && handleRenameFolder(activeFolder.id, activeFolder.name)}
+                    className="rounded-md px-2 py-2 text-slate-600 hover:bg-slate-100 disabled:opacity-40 dark:text-slate-300 dark:hover:bg-slate-800">重命名</button>
+                  <button type="button" disabled={!activeFolder || activeFolder.name === '默认文件夹'}
+                    title={activeFolder?.name === '默认文件夹' ? '默认文件夹不可删除' : '删除当前文件夹'}
+                    onClick={() => activeFolder && handleDeleteFolder(activeFolder.id)}
+                    className="rounded-md px-2 py-2 text-red-600 enabled:hover:bg-red-50 disabled:cursor-not-allowed disabled:text-slate-400 dark:enabled:hover:bg-red-950">删除文件夹</button>
+                  <button type="button" onClick={() => { setNewFolderName(''); setIsFolderModalOpen(true); }}
+                    className="ml-2 flex items-center gap-1 rounded-lg border border-brand-200 px-3 py-2 text-brand-700 hover:bg-brand-50 dark:border-brand-800 dark:text-brand-300 dark:hover:bg-brand-900/40">
+                    <svg aria-hidden="true" width="14" height="14" viewBox="0 0 16 16" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round"><path d="M8 2v12M2 8h12" /></svg>
+                    新建文件夹
+                  </button>
+                </div>
+              </nav>
 
+              <div className="min-h-0 flex-1 overflow-auto bg-gray-100 p-3 dark:bg-slate-900 md:p-5">
+                <div className="mx-auto w-full max-w-[1680px]">
                   {/* 文件管理 */}
                   <div className="bg-white dark:bg-slate-800 rounded-xl shadow-md border border-gray-200 dark:border-slate-700 p-3 md:p-4">
                     <PaperDiscovery folderId={selectedFolder || undefined}
@@ -2294,14 +2234,14 @@ function App() {
                         </div>
                       ) : (
                         <div className="overflow-x-auto rounded-xl border border-gray-200 dark:border-slate-700">
-                          <table className="w-full min-w-[800px] table-fixed border-collapse text-left text-sm">
+                          <table className="w-full min-w-[920px] table-fixed border-collapse text-left text-sm">
                             <colgroup>
                               <col style={{ width: '34px' }} />
                               <col />
-                              <col style={{ width: '80px' }} />
-                              <col style={{ width: '56px' }} />
-                              <col style={{ width: '92px' }} />
-                              <col style={{ width: '84px' }} />
+                              <col style={{ width: '13%' }} />
+                              <col style={{ width: '60px' }} />
+                              <col style={{ width: '15%' }} />
+                              <col style={{ width: '96px' }} />
                               <col style={{ width: '80px' }} />
                               <col style={{ width: '88px' }} />
                               <col style={{ width: '116px' }} />
@@ -2361,10 +2301,10 @@ function App() {
                                         )}
                                       </div>
                                     </td>
-                                    <td className="max-w-[140px] truncate px-3 py-3 text-gray-600 dark:text-slate-300" title={documentAuthors(doc)}>{documentAuthors(doc)}</td>
+                                    <td className="truncate px-3 py-3 text-gray-600 dark:text-slate-300" title={documentAuthors(doc)}>{documentAuthors(doc)}</td>
                                     <td className="px-3 py-3 text-gray-600 dark:text-slate-300">{documentYear(doc)}</td>
                                     <td className="px-3 py-3">
-                                      <div className="max-w-[180px]">
+                                      <div className="min-w-0">
                                         <p className="truncate text-gray-600 dark:text-slate-300" title={documentVenue(doc)}>{documentVenue(doc)}</p>
                                         {doi && (
                                           <a
@@ -2716,54 +2656,43 @@ function App() {
             />
             <div style={{ '--summary-width': summaryWidth + '%' } as React.CSSProperties}
               className="w-64 overflow-y-auto border-l border-gray-200 bg-gray-50 dark:border-slate-800 dark:bg-slate-900 lg:w-[var(--summary-width)] lg:shrink-0">
-              <div className="border-b border-gray-200 p-3 dark:border-slate-800">
-                <div className="flex flex-wrap items-center gap-1">
+              <div className="border-b border-gray-200 px-2 py-2.5 dark:border-slate-800">
+                <div role="group" aria-label="阅读面板" className="flex flex-wrap items-center gap-1">
                   {documentView?.view_type === 'pdf' && activePdfVersionId && (
                     <button type="button" onClick={() => { if (viewerPanel !== 'visual') setSectionEvidence([]); setViewerPanel('visual'); }}
-                      className={`rounded-md px-2 py-1 text-xs font-medium transition-colors ${viewerPanel === 'visual'
-                        ? 'bg-brand-100 text-brand-700 dark:bg-brand-900/30 dark:text-brand-300'
-                        : 'text-brand-600 hover:bg-brand-50 dark:text-brand-300 dark:hover:bg-slate-800'}`}>
+                      aria-pressed={viewerPanel === 'visual'} className={readerTabStyle}>
                       图表与公式
                     </button>
                   )}
                   {documentView?.view_type === 'pdf' && activePdfVersionId && (
                     <button type="button" onClick={() => setViewerPanel('profile')}
-                      className={`rounded-md px-2 py-1 text-xs font-medium transition-colors ${viewerPanel === 'profile'
-                        ? 'bg-brand-100 text-brand-700 dark:bg-brand-900/30 dark:text-brand-300'
-                        : 'text-gray-500 hover:bg-gray-100 dark:text-slate-400 dark:hover:bg-slate-800'}`}>
+                      aria-pressed={viewerPanel === 'profile'} className={readerTabStyle}>
                       {smartReading ? '智能阅读' : '文献卡片'}
                     </button>
                   )}
                   {!smartReading && documentView?.view_type === 'pdf' && activePdfVersionId && (
                     <button type="button" onClick={() => setViewerPanel('sections')}
-                      className={`rounded-md px-2 py-1 text-xs font-medium transition-colors ${viewerPanel === 'sections'
-                        ? 'bg-brand-100 text-brand-700 dark:bg-brand-900/30 dark:text-brand-300'
-                        : 'text-gray-500 hover:bg-gray-100 dark:text-slate-400 dark:hover:bg-slate-800'}`}>
+                      aria-pressed={viewerPanel === 'sections'} className={readerTabStyle}>
                       章节原文
                     </button>
                   )}
                   {!smartReading && <button
                     type="button"
                     onClick={() => setViewerPanel('summary')}
-                    className={`rounded-md px-2 py-1 text-xs font-medium transition-colors ${viewerPanel === 'summary'
-                      ? 'bg-brand-100 text-brand-700 dark:bg-brand-900/30 dark:text-brand-300'
-                      : 'text-gray-500 hover:bg-gray-100 dark:text-slate-400 dark:hover:bg-slate-800'}`}
+                    aria-pressed={viewerPanel === 'summary'} className={readerTabStyle}
                   >
                     智能总结
                   </button>}
                   <button
                     type="button"
                     onClick={() => setViewerPanel('annotations')}
-                    className={`rounded-md px-2 py-1 text-xs font-medium transition-colors ${viewerPanel === 'annotations'
-                      ? 'bg-brand-100 text-brand-700 dark:bg-brand-900/30 dark:text-brand-300'
-                      : 'text-gray-500 hover:bg-gray-100 dark:text-slate-400 dark:hover:bg-slate-800'}`}
+                    aria-pressed={viewerPanel === 'annotations'} className={readerTabStyle}
                   >
                     标注{visibleAnnotations.length > 0 ? ` (${visibleAnnotations.length})` : ''}
                   </button>
                 </div>
-                {pdfNavigation && <p className="mt-2 text-xs text-gray-500 dark:text-gray-400">PDF 原文 · 共 {pdfNavigation.totalPages} 页</p>}
               </div>
-              <div className="p-4">
+              <div className="p-3">
                 {smartReading && activePdfVersionId && (
                   <div hidden={viewerPanel !== 'profile'}>
                     <SmartReading outline={outline} key={selectedDocument.id + activePdfVersionId}
@@ -2884,7 +2813,7 @@ function App() {
                   try {
                     const { folder } = await createFolder(name);
                     setFolders(current => current.some(item => item.id === folder.id) ? current : [...current, folder]);
-                    setSelectedFolder(folder.id);
+                    void handleFolderSelect(folder.id);
                     setNewFolderName('');
                     message.success('文件夹创建成功');
                   } catch (error) {
@@ -2907,6 +2836,7 @@ function App() {
       <Modal
         title="新建文件夹"
         open={isFolderModalOpen}
+        confirmLoading={folderBusy}
         onOk={handleCreateFolder}
         onCancel={() => setIsFolderModalOpen(false)}
         okText="创建"
@@ -2914,6 +2844,7 @@ function App() {
       >
         <Input
           placeholder="请输入文件夹名称"
+          onPressEnter={handleCreateFolder}
           value={newFolderName}
           onChange={(e) => setNewFolderName(e.target.value)}
         />
@@ -2939,13 +2870,14 @@ function App() {
       <Modal
         title="删除文件夹"
         open={isDeleteModalOpen}
+        confirmLoading={folderBusy}
         onOk={handleDeleteFolderSubmit}
         onCancel={() => setIsDeleteModalOpen(false)}
         okText="删除"
         cancelText="取消"
         okType="danger"
       >
-        <p>确定要删除该文件夹吗？删除后将无法恢复。</p>
+        <p>确定删除「{folders.find(folder => folder.id === deleteFolderId)?.name}」吗？仅可删除空文件夹。</p>
       </Modal>
 
       {/* 移动文件对话框 */}
