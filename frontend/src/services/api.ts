@@ -14,6 +14,7 @@ export interface DirectoryItem {
 }
 
 export interface DocumentViewResponse {
+  smart_reading?: boolean;
   id: string;
   filename: string;
   file_type: string;
@@ -88,6 +89,25 @@ export interface ReadingArtifact {
   fields: Record<ProfileFacet, string[]>;
   notes: ProfileNote[];
   sections: (DocumentSection & { note_ids: string[]; status: 'ready' | 'not_confirmed' })[];
+}
+
+export type SmartCard = {
+  fields: Record<string, string[]>;
+  notes: ProfileNote[];
+  partial: boolean;
+  rejected?: number;
+  model: string;
+  created_at: string;
+};
+
+export async function chapterCard(doc: string, version: string, generation: string, section: string,
+  action: 'read' | 'create' | 'refresh', signal: AbortSignal): Promise<SmartCard | null> {
+  const params = new URLSearchParams({ version_id: version, generation, force: String(action === 'refresh') });
+  const response = await fetch(`${API_BASE_URL}/documents/${encodeURIComponent(doc)}/reading/${encodeURIComponent(section)}?${params}`,
+    { signal, method: action === 'read' ? 'GET' : 'POST' });
+  const data = await response.json();
+  if (!response.ok) throw new Error(data?.detail || '无法读取本章总结');
+  return data;
 }
 
 export interface ProfileResponse {
@@ -267,6 +287,7 @@ export interface RetrievedDocument extends Document {
 
 // 来源类型
 export interface Source {
+  section_heading?: string;
   section_id?: string | null;
   evidence_id?: string;
   citation_number?: number;
@@ -509,6 +530,7 @@ export interface ChatThread {
 }
 
 export interface ChatTurn {
+  route?: string;
   question: string;
   answer: string;
   attachment_filename?: string | null;
@@ -556,7 +578,7 @@ export const chatStream = async (
   top_k: number = 3,
   rag_enabled: boolean = true,
   onChunk: (chunk: string) => void,
-  onComplete: (sources: Source[], tokenUsage: number, finalAnswer?: string) => void,
+  onComplete: (sources: Source[], tokenUsage: number, finalAnswer?: string, route?: string) => void,
   attachmentText?: string,
   attachmentFilename?: string,
   attachmentBasis?: 'pdf' | 'abstract',
@@ -621,7 +643,7 @@ export const chatStream = async (
       } else if (data.type === 'error') {
         throw new Error(data.message);
       } else if (data.type === 'end') {
-        onComplete(sources, data.token_usage ?? 0, finalAnswer);
+        onComplete(sources, data.token_usage ?? 0, finalAnswer, data.route);
         await reader.cancel().catch(() => {});
         return;
       }

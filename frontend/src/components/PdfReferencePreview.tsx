@@ -91,6 +91,7 @@ interface PdfReferencePreviewProps {
   sources: Source[];
   onError: () => void;
   onNavigation?: (navigation: PdfNavigation) => void;
+  onPageChange?: (pageIndex: number) => void;
   pageJump?: PdfPageJump | null;
   selectionId?: number;
   focusedCitation?: number;
@@ -319,7 +320,7 @@ function readingPoint(scroller: HTMLDivElement, width: number, height: number, p
 }
 
 export default function PdfReferencePreview({
-  url, sources, onError, onNavigation, pageJump, selectionId, focusedCitation,
+  url, sources, onError, onNavigation, onPageChange, pageJump, selectionId, focusedCitation,
   annotations = [], onCreateAnnotation,
 }: PdfReferencePreviewProps) {
   const [annotationMode, setAnnotationMode] = useState<AnnotationKind | null>(null);
@@ -338,6 +339,19 @@ export default function PdfReferencePreview({
     return page;
   }, [pdf]);
   const [scroller, setScroller] = useState<HTMLDivElement | null>(null);
+  useEffect(() => {
+    if (!scroller || !onPageChange || !totalPages) return;
+    let frame = 0;
+    const sync = () => {
+      frame = 0;
+      const point = readingPoint(scroller, scroller.clientWidth, scroller.clientHeight);
+      if (point) onPageChange(Number(point.page.getAttribute('data-pdf-page')) - 1);
+    };
+    const schedule = () => { if (!frame) frame = requestAnimationFrame(sync); };
+    schedule();
+    scroller.addEventListener('scroll', schedule, { passive: true });
+    return () => { cancelAnimationFrame(frame); scroller.removeEventListener('scroll', schedule); };
+  }, [scroller, onPageChange, totalPages]);
   const [availableWidth, setAvailableWidth] = useState(0);
   const [viewportHeight, setViewportHeight] = useState(0);
   const [zoom, setZoom] = useState(1);

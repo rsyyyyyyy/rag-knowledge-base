@@ -8,6 +8,7 @@ export interface ReferenceFile {
   versionId?: string;
   selectionId?: number;
   focusedCitation?: number;
+  pageJump?: { pageIndex: number };
   id: string;
   filename: string;
   sources: Source[];
@@ -227,7 +228,7 @@ function DocumentPreview({ file }: { file: ReferenceFile }) {
     onLocal={value => { setLocalUrl(value); setFailed(false); }} />;
   return <Suspense fallback={<p role="status">正在加载 PDF 预览…</p>}>
     <PdfReferencePreview url={url} sources={file.sources} focusedCitation={file.focusedCitation}
-      selectionId={file.selectionId} onError={handlePdfError} />
+      pageJump={file.pageJump} selectionId={file.selectionId} onError={handlePdfError} />
   </Suspense>;
 }
 

@@ -6,11 +6,12 @@ interface Props {
   documentId: string;
   versionId: string;
   initialSection: string;
+  embedded?: boolean;
   onSummarize: (id: string) => void;
   onSelectPassage: (source: Source) => void;
 }
 
-export default function SectionReader({ documentId, versionId, initialSection, onSummarize, onSelectPassage }: Props) {
+export default function SectionReader({ documentId, versionId, initialSection, embedded, onSummarize, onSelectPassage }: Props) {
   const [structure, setStructure] = useState<DocumentStructure | null>(null);
   const [selected, setSelected] = useState('');
   const [reading, setReading] = useState<SectionReading | null>(null);
@@ -86,7 +87,7 @@ export default function SectionReader({ documentId, versionId, initialSection, o
   return (
     <section className="space-y-4" aria-label="章节原文">
       <p className="text-xs leading-5 text-gray-500">按章节阅读提取出的原文。点击段落可在 PDF 中定位并高亮。</p>
-      {structure && structure.sections.length > 0 && (
+      {!embedded && structure && structure.sections.length > 0 && (
         <label className="block text-sm text-gray-700 dark:text-gray-200">
           章节
           <select value={selected} onChange={event => setSelected(event.target.value)}
@@ -99,7 +100,7 @@ export default function SectionReader({ documentId, versionId, initialSection, o
           </select>
         </label>
       )}
-      {reading && reading.section_id === selected && (
+      {!embedded && reading && reading.section_id === selected && (
         <button type="button" className="text-sm font-medium text-brand-600 hover:underline"
           onClick={() => onSummarize(selected)}>AI 总结本章</button>
       )}

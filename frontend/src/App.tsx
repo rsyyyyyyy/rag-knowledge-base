@@ -13,6 +13,9 @@ import DocumentSummaryPanel, { type SummaryControls } from './components/Documen
 import IngestionStatus, { isIngestionPending } from './components/IngestionStatus';
 import SectionReader from './components/SectionReader';
 import PaperProfile from './components/PaperProfile';
+import { LibraryTree, ChapterTree } from './components/ReaderSidebar';
+import { readerOutline } from './components/readerOutline';
+import SmartReading from './components/SmartReading';
 import PaperDiscovery from './components/PaperDiscovery';
 import { NoteEditor } from './components/ResearchNotes';
 import type { Draft, Note } from './services/research';
@@ -26,7 +29,7 @@ const PdfReferencePreview = React.lazy(() => import('./components/PdfReferencePr
 const ResearchWorkspace = React.lazy(() => import('./components/ResearchWorkspace'));
 const VisualReading = React.lazy(() => import('./components/VisualReading'));
 const noPdfSources: Source[] = [];
-type PdfDirectoryItem = PdfPageJump & { level: number };
+
 type AnnotationHistoryEntry =
   | { type: 'create'; id: string }
   | { type: 'delete'; annotation: PdfAnnotation };
@@ -46,6 +49,7 @@ function formatStreamingMarkdown(content: string) {
 
 
 interface Message {
+  route?: string;
   id?: number;
   role: 'user' | 'assistant';
   content: string;
@@ -75,7 +79,7 @@ function chatMessages(turns: ChatTurn[]): Message[] {
   return turns.flatMap(turn => [
     { role: 'user', content: turn.attachment_filename
       ? `${turn.question}\n📎 附件：${turn.attachment_filename}` : turn.question },
-    { role: 'assistant', content: turn.answer, sources: turn.sources, complete: true },
+    { role: 'assistant', content: turn.answer, route: turn.route, sources: turn.sources, complete: true },
   ]);
 }
 
@@ -180,19 +184,13 @@ function App() {
   const annotationHistory = useRef<AnnotationHistoryEntry[]>([]);
   const [canUndo, setCanUndo] = useState(false);
   const handlePdfPreviewError = useCallback(() => setDocumentViewError('无法加载 PDF 原件。'), []);
-  const bookmarkDirectory = pdfNavigation?.bookmarks ?? [];
-  const generatedDirectory = outlineItems.map(item => ({
-    title: item.title, level: item.level, pageIndex: item.page_index,
-  }));
-  const useBookmarks = bookmarkDirectory.length >= 5;
-  const hasOutline = useBookmarks || generatedDirectory.length > 0;
-  const pdfDirectory: PdfDirectoryItem[] = useBookmarks
-    ? bookmarkDirectory
-    : generatedDirectory.length
-      ? generatedDirectory
-      : Array.from({ length: pdfNavigation?.totalPages ?? 0 }, (_, pageIndex) => ({
-          title: `第 ${pageIndex + 1} 页`, level: 0, pageIndex,
-        }));
+  const [readerPage, setReaderPage] = useState(0);
+  const [readerDocs, setReaderDocs] = useState<Document[]>([]);
+  const outline = React.useMemo(() => readerOutline(pdfNavigation?.bookmarks ?? [],
+    outlineItems.map(item => ({ title: item.title, level: item.level, pageIndex: item.page_index }))),
+    [pdfNavigation, outlineItems]);
+  const pdfDirectory = outline.length ? outline : Array.from({ length: pdfNavigation?.totalPages ?? 0 },
+    (_, pageIndex) => ({ title: '第 ' + (pageIndex + 1) + ' 页', level: 0, pageIndex }));
   // 智能总结状态
   const summaryPanel = useRef<SummaryControls>(null);
   const [readingSection, setReadingSection] = useState('');
@@ -1075,8 +1073,29 @@ function App() {
     setIsDarkMode(!isDarkMode);
   };
 
-  const openDocumentInViewer = async (doc: Document) => {
+  const openCatalogTarget = async (id: string, version: string, target: string) => {
+    const selectionId = ++citationSelection.current;
+    try {
+      const doc = (await getDocuments()).find(item => item.id === id);
+      if (selectionId !== citationSelection.current) return;
+      if (!doc) throw new Error('该文献已移出知识库');
+      if (target === 'profile') {
+        await openDocumentInViewer(doc, 'profile');
+        return;
+      }
+      setReferenceFile({
+        id, filename: doc.metadata.filename, sources: [], selectionId,
+        versionId: version === 'text' ? undefined : version,
+        pageJump: { pageIndex: Number(target) },
+      });
+    } catch (error) {
+      message.error(error instanceof Error ? error.message : '无法打开文献');
+    }
+  };
+
+  const openDocumentInViewer = async (doc: Document, initialPanel: 'summary' | 'profile' = 'summary') => {
     const request = ++documentViewRequest.current;
+    setReaderPage(0);
     setPdfNavigation(null);
     setPdfPageJump(null);
     setSectionEvidence([]);
@@ -1090,7 +1109,7 @@ function App() {
     setAnnotations([]);
     annotationHistory.current = [];
     setCanUndo(false);
-    setViewerPanel('summary');
+    setViewerPanel(initialPanel);
     if (String(doc.metadata.file_type).toLowerCase() === '.pdf') {
       void getDocumentOutline(doc.id).then(items => {
         if (outlineId === outlineRequest.current) setOutlineItems(items);
@@ -1099,9 +1118,9 @@ function App() {
       });
     }
     setReadingSection('');
-    void updateDocumentAccess(doc.id).then(getDocuments).then(docs => {
+    void updateDocumentAccess(doc.id).catch(() => {}).then(getDocuments).then(docs => {
       if (request !== documentViewRequest.current) return;
-      setDocuments(docs);
+      setReaderDocs(docs);
 
       // 更新最近使用的文档
       const recentDocs = [...docs].sort((a, b) => {
@@ -1115,6 +1134,7 @@ function App() {
       const view = await getDocumentView(doc.id, false);
       if (request === documentViewRequest.current) {
         setDocumentView(view);
+        if (view.smart_reading) setViewerPanel('profile');
         if (view.view_type === 'pdf' && view.version_id) {
           const versionId = view.version_id;
           void getDocumentAnnotations(doc.id, versionId).then(items => {
@@ -1322,13 +1342,13 @@ function App() {
             reply.id === replyId ? { ...reply, content: reply.content + chunk } : reply
           ));
         },
-        (sources, _tokenUsage, finalAnswer) => {
+        (sources, _tokenUsage, finalAnswer, route) => {
           const linkedSources = sources.map(source => source.id === 'attachment' && attachment?.basis
             ? { ...source, attachmentBasis: attachment.basis, sourceUrl: attachment.sourceUrl }
             : source);
           setMessages(previous => previous.map(reply =>
             reply.id === replyId ? {
-              ...reply, content: finalAnswer ?? reply.content, complete: true,
+              ...reply, route, content: finalAnswer ?? reply.content, complete: true,
               verifyingCitations: false, sources: linkedSources,
             } : reply
           ));
@@ -1386,6 +1406,7 @@ function App() {
 
   const activePdfVersionId = typeof documentView?.version_id === 'string'
     ? documentView.version_id : undefined;
+  const smartReading = !!(documentView?.smart_reading && activePdfVersionId && !documentViewLoading);
   const visibleAnnotations = annotations.filter(annotation => annotation.kind !== 'note');
 
   const pushAnnotationHistory = useCallback((entry: AnnotationHistoryEntry) => {
@@ -1718,6 +1739,12 @@ function App() {
                                   message.complete === false,
                                 ]]} components={{
                                   a: ({ href, children }) => {
+                                    const target = href?.match(/^#library\/([\w-]+)\/([\w-]+)\/(\d+|profile)$/);
+                                    if (target) {
+                                      if (message.route !== 'catalog') return <>{children}</>;
+                                      return <button type="button" className="text-left text-brand-600 underline underline-offset-2"
+                                        onClick={() => void openCatalogTarget(target[1], target[2], target[3])}>{children}</button>;
+                                    }
                                     const number = citationNumberFromHref(href);
                                     if (number === undefined) return <a href={href}>{children}</a>;
                                     const source = message.sources?.find(item => item.citation_number === number);
@@ -2552,11 +2579,11 @@ function App() {
               <button
                 className="px-3 py-1.5 bg-brand-600 text-white rounded-lg text-xs font-bold flex items-center space-x-1 transition-all hover:shadow-md hover:bg-brand-700"
                 disabled={documentViewLoading || !documentView}
-                onClick={() => openSummary()}
-                title="智能总结全文"
+                onClick={() => smartReading ? setViewerPanel('profile') : openSummary()}
+                title={smartReading ? '智能阅读' : '智能总结全文'}
               >
                 <Icon icon="solar:document-text-bold" className="text-sm" />
-                <span>智能总结</span>
+                <span>{smartReading ? '智能阅读' : '智能总结'}</span>
               </button>
             </div>
           </div>
@@ -2565,7 +2592,9 @@ function App() {
           <div className="flex-1 flex overflow-hidden">
             {/* 左侧目录导航 */}
             {!isDirectoryCollapsed && (
-              <div className="w-64 border-r border-gray-200 dark:border-slate-800 bg-gray-50 dark:bg-slate-900 overflow-y-auto">
+              <div className="flex w-[clamp(238px,20vw,312px)] shrink-0 flex-col overflow-hidden border-r border-gray-200 bg-gray-50 text-slate-700 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-200">
+                <LibraryTree folders={folders} documents={readerDocs.length ? readerDocs : documents}
+                  selected={selectedDocument.id} open={doc => void openDocumentInViewer(doc)} />
                 <div className="flex items-center justify-between p-4 border-b border-gray-200 dark:border-slate-800">
                   <h5 className="text-xs font-semibold text-gray-500 dark:text-gray-400 uppercase tracking-wider">文档目录</h5>
                   <button
@@ -2576,25 +2605,11 @@ function App() {
                     <Icon icon="solar:alt-arrow-left-bold" />
                   </button>
                 </div>
-              <div className="p-2">
+              <div key={selectedDocument.id} className="min-h-0 flex-1 overflow-y-auto p-2">
                 {documentView?.view_type === 'pdf' ? (
                   pdfNavigation ? (
-                    <nav className="space-y-1" aria-label={hasOutline ? 'PDF 章节目录' : 'PDF 页码导航'}>
-                      {!hasOutline && <p className="px-3 py-2 text-xs text-gray-500">未识别到章节标题，按页码浏览。</p>}
-                      {pdfDirectory.map((item, index) => (
-                        <button key={index} type="button"
-                          className="w-full break-words rounded-lg px-3 py-2 text-left text-sm leading-5 line-clamp-2 hover:bg-gray-200 dark:hover:bg-slate-800"
-                          style={{ paddingLeft: Math.min(item.level, 5) * 12 + 12 }}
-                          title={`${item.title} · 跳到第 ${item.pageIndex + 1} 页`}
-                          onClick={() => setPdfPageJump({
-                            pageIndex: item.pageIndex,
-                            title: item.title,
-                            destination: 'destination' in item ? item.destination : undefined,
-                          })}>
-                          {item.title}
-                        </button>
-                      ))}
-                    </nav>
+                    <ChapterTree key={outline.length} items={pdfDirectory} currentPage={readerPage} hasOutline={!!outline.length}
+                      jump={item => { setSectionEvidence([]); setPdfPageJump({ ...item }); }} />
                   ) : <p className="px-3 py-4 text-xs text-gray-500">{documentViewError ? '目录暂时无法加载' : '正在读取 PDF 目录…'}</p>
                 ) : documentView?.directory && documentView.directory.length > 0 ? (
                   <div className="space-y-1">
@@ -2666,7 +2681,7 @@ function App() {
                             url={getDocumentFileUrl(selectedDocument.id, activePdfVersionId)}
                             sources={viewerPanel === 'sections' || viewerPanel === 'profile' || viewerPanel === 'visual' ? sectionEvidence : noPdfSources}
                             selectionId={sectionSelectionId} onError={handlePdfPreviewError}
-                            onNavigation={setPdfNavigation} pageJump={pdfPageJump}
+                            onNavigation={setPdfNavigation} onPageChange={setReaderPage} pageJump={pdfPageJump}
                             annotations={visibleAnnotations}
                             onCreateAnnotation={activePdfVersionId ? async draft => {
                               if (!activePdfVersionId) return;
@@ -2794,10 +2809,10 @@ function App() {
                       className={`rounded-md px-2 py-1 text-xs font-medium transition-colors ${viewerPanel === 'profile'
                         ? 'bg-brand-100 text-brand-700 dark:bg-brand-900/30 dark:text-brand-300'
                         : 'text-gray-500 hover:bg-gray-100 dark:text-slate-400 dark:hover:bg-slate-800'}`}>
-                      文献卡片
+                      {smartReading ? '智能阅读' : '文献卡片'}
                     </button>
                   )}
-                  {documentView?.view_type === 'pdf' && activePdfVersionId && (
+                  {!smartReading && documentView?.view_type === 'pdf' && activePdfVersionId && (
                     <button type="button" onClick={() => setViewerPanel('sections')}
                       className={`rounded-md px-2 py-1 text-xs font-medium transition-colors ${viewerPanel === 'sections'
                         ? 'bg-brand-100 text-brand-700 dark:bg-brand-900/30 dark:text-brand-300'
@@ -2805,7 +2820,7 @@ function App() {
                       章节原文
                     </button>
                   )}
-                  <button
+                  {!smartReading && <button
                     type="button"
                     onClick={() => setViewerPanel('summary')}
                     className={`rounded-md px-2 py-1 text-xs font-medium transition-colors ${viewerPanel === 'summary'
@@ -2813,7 +2828,7 @@ function App() {
                       : 'text-gray-500 hover:bg-gray-100 dark:text-slate-400 dark:hover:bg-slate-800'}`}
                   >
                     智能总结
-                  </button>
+                  </button>}
                   <button
                     type="button"
                     onClick={() => setViewerPanel('annotations')}
@@ -2827,7 +2842,14 @@ function App() {
                 {pdfNavigation && <p className="mt-2 text-xs text-gray-500 dark:text-gray-400">PDF 原文 · 共 {pdfNavigation.totalPages} 页</p>}
               </div>
               <div className="p-4">
-                {documentView && !documentViewLoading && (
+                {smartReading && activePdfVersionId && (
+                  <div hidden={viewerPanel !== 'profile'}>
+                    <SmartReading outline={outline} key={selectedDocument.id + activePdfVersionId}
+                      documentId={selectedDocument.id} versionId={activePdfVersionId}
+                      onSelectPassage={selectSectionPassage} />
+                  </div>
+                )}
+                {!smartReading && documentView && !documentViewLoading && (
                   <div hidden={viewerPanel !== 'summary'}>
                     <DocumentSummaryPanel key={selectedDocument.id + (activePdfVersionId ?? '')}
                       ref={summaryPanel} documentId={selectedDocument.id} versionId={activePdfVersionId}
@@ -2843,7 +2865,7 @@ function App() {
                         body, sources,
                       })} />
                   </React.Suspense>
-                ) : viewerPanel === 'profile' && activePdfVersionId ? (
+                ) : !smartReading && !documentViewLoading && viewerPanel === 'profile' && activePdfVersionId ? (
                   <PaperProfile key={selectedDocument.id + activePdfVersionId}
                     documentId={selectedDocument.id} versionId={activePdfVersionId}
                     onSummarize={openSummary}
