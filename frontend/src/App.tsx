@@ -13,7 +13,7 @@ import DocumentSummaryPanel, { type SummaryControls } from './components/Documen
 import IngestionStatus, { isIngestionPending } from './components/IngestionStatus';
 import SectionReader from './components/SectionReader';
 import PaperProfile from './components/PaperProfile';
-import { LibraryTree, ChapterTree } from './components/ReaderSidebar';
+import { LibraryTree, ChapterTree, DirectoryPane } from './components/ReaderSidebar';
 import { readerOutline } from './components/readerOutline';
 import SmartReading from './components/SmartReading';
 import PaperDiscovery from './components/PaperDiscovery';
@@ -165,7 +165,6 @@ function App() {
   const [documentViewLoading, setDocumentViewLoading] = useState(false);
   const [documentViewError, setDocumentViewError] = useState('');
   const [summaryWidth, setSummaryWidth] = useState(20);
-  const [isDirectoryCollapsed, setIsDirectoryCollapsed] = useState(false);
   const summaryDrag = useRef<{ x: number; width: number; containerWidth: number } | null>(null);
   const [pdfNavigation, setPdfNavigation] = useState<PdfNavigation | null>(null);
   const [pdfPageJump, setPdfPageJump] = useState<PdfPageJump | null>(null);
@@ -2569,14 +2568,6 @@ function App() {
                 <span className="hidden sm:inline">撤销</span>
               </button>
               <button
-                className="flex items-center gap-1 rounded-lg border border-gray-200 bg-white px-3 py-1.5 text-xs font-medium text-gray-600 transition-colors hover:bg-gray-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300 dark:hover:bg-slate-700"
-                onClick={() => setIsDirectoryCollapsed(value => !value)}
-                title={isDirectoryCollapsed ? '展开文档目录' : '收起文档目录'}
-              >
-                <Icon icon={isDirectoryCollapsed ? 'solar:alt-arrow-right-bold' : 'solar:alt-arrow-left-bold'} />
-                <span className="hidden sm:inline">{isDirectoryCollapsed ? '展开目录' : '收起目录'}</span>
-              </button>
-              <button
                 className="px-3 py-1.5 bg-brand-600 text-white rounded-lg text-xs font-bold flex items-center space-x-1 transition-all hover:shadow-md hover:bg-brand-700"
                 disabled={documentViewLoading || !documentView}
                 onClick={() => smartReading ? setViewerPanel('profile') : openSummary()}
@@ -2591,19 +2582,11 @@ function App() {
           {/* 主内容区域 */}
           <div className="flex-1 flex overflow-hidden">
             {/* 左侧目录导航 */}
-            {!isDirectoryCollapsed && (
-              <div className="flex w-[clamp(238px,20vw,312px)] shrink-0 flex-col overflow-hidden border-r border-gray-200 bg-gray-50 text-slate-700 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-200">
+            <DirectoryPane>
                 <LibraryTree folders={folders} documents={readerDocs.length ? readerDocs : documents}
                   selected={selectedDocument.id} open={doc => void openDocumentInViewer(doc)} />
-                <div className="flex items-center justify-between p-4 border-b border-gray-200 dark:border-slate-800">
+                <div className="px-4 py-3 border-b border-gray-200 dark:border-slate-800">
                   <h5 className="text-xs font-semibold text-gray-500 dark:text-gray-400 uppercase tracking-wider">文档目录</h5>
-                  <button
-                    className="rounded p-1 text-gray-400 transition-colors hover:bg-gray-200 hover:text-gray-600 dark:hover:bg-slate-800 dark:hover:text-slate-200"
-                    onClick={() => setIsDirectoryCollapsed(true)}
-                    title="收起文档目录"
-                  >
-                    <Icon icon="solar:alt-arrow-left-bold" />
-                  </button>
                 </div>
               <div key={selectedDocument.id} className="min-h-0 flex-1 overflow-y-auto p-2">
                 {documentView?.view_type === 'pdf' ? (
@@ -2637,21 +2620,7 @@ function App() {
                   </div>
                 )}
               </div>
-              </div>
-            )}
-
-            {isDirectoryCollapsed && (
-              <div className="flex w-9 shrink-0 flex-col items-center border-r border-gray-200 bg-gray-50 py-3 dark:border-slate-800 dark:bg-slate-900">
-                <button
-                  className="rounded p-1.5 text-gray-500 transition-colors hover:bg-gray-200 hover:text-brand-600 dark:hover:bg-slate-800"
-                  onClick={() => setIsDirectoryCollapsed(false)}
-                  title="展开文档目录"
-                >
-                  <Icon icon="solar:alt-arrow-right-bold" />
-                </button>
-                <span className="mt-3 text-[10px] tracking-[0.3em] text-gray-400 [writing-mode:vertical-rl]">目录</span>
-              </div>
-            )}
+            </DirectoryPane>
 
             {/* 中间文档内容 */}
             <div className="min-w-0 flex-1 overflow-auto">

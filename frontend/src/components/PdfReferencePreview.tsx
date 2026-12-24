@@ -10,6 +10,7 @@ import type {
 } from '../services/api';
 
 GlobalWorkerOptions.workerSrc = workerUrl;
+const zoomButton = 'size-7 rounded-md text-base hover:bg-white disabled:opacity-40 dark:hover:bg-slate-700';
 
 const assetRoot = '../../node_modules/pdfjs-dist/';
 const cMaps = import.meta.glob<string>('../../node_modules/pdfjs-dist/cmaps/*.bcmap', {
@@ -552,52 +553,51 @@ export default function PdfReferencePreview({
 
   return (
     <div className="flex h-full min-h-0 min-w-0 flex-col gap-2 text-sm">
-      <div className="shrink-0 space-y-2">
-        <div className="flex flex-wrap items-center gap-2">
-          <span>{totalPages ? `全文 · ${totalPages} 页` : 'PDF 全文'}</span>
-          <button type="button" aria-label="缩小 PDF" className="rounded border px-2"
+      <div className="flex shrink-0 flex-wrap items-center gap-2 text-xs text-slate-600 dark:text-slate-300">
+        <span className="mr-auto tabular-nums">{totalPages ? `共 ${totalPages} 页` : 'PDF'}</span>
+        <div className="flex items-center rounded-lg bg-slate-100 p-0.5 dark:bg-slate-800">
+          <button type="button" aria-label="缩小 PDF" className={zoomButton}
             disabled={zoom <= 0.5} onClick={() => changeZoom(1 / 1.1)}>−</button>
-          <button type="button" className="rounded border px-2" title="恢复适合宽度"
-            onClick={() => changeZoom(null)}>{Math.round(zoom * 100)}%</button>
-          <button type="button" aria-label="放大 PDF" className="rounded border px-2"
+          <button type="button" className="h-7 w-12 rounded-md tabular-nums hover:bg-white dark:hover:bg-slate-700"
+            aria-label="恢复适合宽度" onClick={() => changeZoom(null)}>{Math.round(zoom * 100)}%</button>
+          <button type="button" aria-label="放大 PDF" className={zoomButton}
             disabled={zoom >= 3} onClick={() => changeZoom(1.1)}>+</button>
-          <span className="text-xs text-gray-500 dark:text-slate-400">Ctrl + 滚轮缩放</span>
-          <a href={url} target="_blank" rel="noopener noreferrer" className="text-brand-600 underline">打开原文件</a>
-          {onCreateAnnotation && (
-            <>
-              <span className="mx-1 h-4 w-px bg-gray-300 dark:bg-slate-600" />
-              <span className="text-xs text-gray-500 dark:text-slate-400">标注：</span>
-              {(['highlight', 'underline'] as const).map(kind => (
-                <button
-                  key={kind}
-                  type="button"
-                  className={`rounded border px-2 py-0.5 text-xs transition-colors ${
-                    annotationMode === kind
-                      ? 'border-brand-600 bg-brand-600 text-white'
-                      : 'border-gray-300 hover:bg-gray-100 dark:border-slate-600 dark:hover:bg-slate-700'
-                  }`}
-                  onMouseDown={event => event.preventDefault()}
-                  onClick={() => {
-                    const next = annotationMode === kind ? null : kind;
-                    setAnnotationMode(next);
-                    if (next) applyCurrentSelection(next);
-                  }}
-                >
-                  {kind === 'highlight' ? '高亮' : '下划线'}
-                </button>
-              ))}
-              {annotationMode && <span className="text-xs text-gray-500 dark:text-slate-400">用鼠标选中文字即可标注</span>}
-            </>
-          )}
         </div>
+        {onCreateAnnotation && (
+          <div role="group" aria-label="标注工具" className="flex items-center gap-0.5 rounded-lg bg-slate-100 p-0.5 dark:bg-slate-800">
+            {(['highlight', 'underline'] as const).map(kind => (
+              <button key={kind} type="button" aria-pressed={annotationMode === kind}
+                className="flex h-7 items-center gap-1 rounded-md px-2 transition-colors hover:bg-white aria-pressed:bg-white aria-pressed:text-brand-700 aria-pressed:shadow-sm dark:hover:bg-slate-700 dark:aria-pressed:bg-slate-600 dark:aria-pressed:text-white"
+                onMouseDown={event => event.preventDefault()}
+                onClick={() => {
+                  const next = annotationMode === kind ? null : kind;
+                  setAnnotationMode(next);
+                  if (next) applyCurrentSelection(next);
+                }}>
+                <svg aria-hidden="true" width="15" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
+                  {kind === 'highlight' ? <path d="m3 9 7-7 4 4-7 7-4-4Zm1 1-2 3h4" /> : <path d="M4 2v5a4 4 0 0 0 8 0V2" />}
+                  <path d="M2 14.5h12" stroke={kind === 'highlight' ? '#eab308' : '#3b82f6'} strokeWidth="2" />
+                </svg>
+                {kind === 'highlight' ? '高亮' : '下划线'}
+              </button>
+            ))}
+          </div>
+        )}
+        <a href={url} target="_blank" rel="noopener noreferrer" title="打开原文件" aria-label="打开原文件"
+          className="rounded-md p-2 hover:bg-slate-100 hover:text-brand-600 dark:hover:bg-slate-700">
+          <svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
+            <path d="M9 2h5v5M14 2 7 9M6 3H2v11h11v-4" />
+          </svg>
+        </a>
         {evidence.length > 0 && (
-          <div className="flex max-h-24 flex-wrap items-center gap-2 overflow-auto" aria-label="引用片段">
-            <span className="text-xs text-gray-500 dark:text-slate-400">跳转到命中片段：</span>
+          <div className={evidence.length === 1 ? 'flex' : 'flex max-h-16 w-full flex-wrap gap-1 overflow-auto'} aria-label="引用片段">
             {evidence.map(({ index, pageIndex, number, precision }) => (
               <button key={index} type="button" ref={index === target?.index ? initialButton : undefined}
+                title={`片段 ${index + 1} · 第 ${pageIndex + 1} 页 · ${precision}`}
+                aria-pressed={index === target?.index}
                 onClick={() => setSelected({ selectionId, index })}
-                className="rounded border border-yellow-500 px-2 py-1 hover:bg-yellow-100 hover:text-slate-950 focus:bg-yellow-100 focus:text-slate-950">
-                {number === undefined ? `片段 ${index + 1}` : `[${number}]`} · 第 {pageIndex + 1} 页 · {precision}
+                className="rounded-md bg-slate-100 px-2 py-1 text-xs hover:underline aria-pressed:bg-amber-100 aria-pressed:text-amber-900 dark:bg-slate-800 dark:aria-pressed:bg-amber-900/50 dark:aria-pressed:text-amber-200">
+                {evidence.length > 1 && `[${number ?? index + 1}] `}第 {pageIndex + 1} 页
               </button>
             ))}
           </div>

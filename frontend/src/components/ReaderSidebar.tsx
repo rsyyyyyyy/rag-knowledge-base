@@ -115,3 +115,63 @@ export function ChapterTree({ items, currentPage, jump, hasOutline }: {
     })}
   </nav>;
 }
+
+// Keep the tree mounted while folded so that searches and expanded branches survive.
+export function DirectoryPane({ children }: { children: React.ReactNode }) {
+  const [width, setWidth] = useState(() => Math.max(238, Math.min(312, Math.round(window.innerWidth / 5))));
+  const [folded, setFolded] = useState(false);
+  const drag = useRef<{ start: number; width: number; max: number; folded: boolean } | null>(null);
+  const resize = (next: number, max: number) => {
+    if (next < 65) {
+      if (drag.current) setWidth(drag.current.width);
+      setFolded(true);
+      return;
+    }
+    setFolded(false);
+    setWidth(Math.min(max, Math.max(180, next)));
+  };
+  return <aside aria-label="阅读导航" className="flex shrink-0 bg-gray-50 text-slate-700 dark:bg-slate-900 dark:text-slate-200">
+    <div style={{ width }} className={folded ? 'hidden' : 'flex max-w-[42vw] flex-col overflow-hidden'}>
+      {children}
+    </div>
+    <div role="separator" tabIndex={folded ? -1 : 0} aria-label="调整目录宽度" aria-orientation="vertical"
+      aria-valuemin={0} aria-valuemax={560} aria-valuenow={folded ? 0 : width}
+      className={folded ? 'w-0 overflow-hidden' : 'group relative flex w-2 touch-none cursor-col-resize select-none items-center justify-center border-r border-slate-200 hover:bg-brand-50 focus-visible:bg-brand-100 dark:border-slate-700 dark:hover:bg-slate-800'}
+      onPointerDown={event => {
+        if (event.button !== 0 || !event.isPrimary) return;
+        event.preventDefault();
+        const pane = event.currentTarget.parentElement!;
+        const box = pane.getBoundingClientRect();
+        drag.current = { start: event.clientX, width: box.width - 8, folded,
+          max: Math.min(560, Math.floor(pane.parentElement!.clientWidth * 0.42)) };
+        event.currentTarget.setPointerCapture(event.pointerId);
+      }}
+      onPointerMove={event => {
+        const d = drag.current;
+        if (d && event.currentTarget.hasPointerCapture(event.pointerId)) {
+          resize(Math.round(d.width + event.clientX - d.start), d.max);
+        }
+      }}
+      onPointerCancel={() => {
+        if (drag.current) { setWidth(drag.current.width); setFolded(drag.current.folded); }
+      }}
+      onLostPointerCapture={() => { drag.current = null; }}
+      onKeyDown={event => {
+        if (!['ArrowLeft','ArrowRight','Home','End','Enter'].includes(event.key)) return;
+        event.preventDefault();
+        const max = Math.min(560, Math.floor(event.currentTarget.parentElement!.parentElement!.clientWidth * 0.42));
+        if (event.key === 'Enter') setFolded(!folded);
+        else if (event.key === 'Home' || (event.key === 'ArrowLeft' && width <= 180)) setFolded(true);
+        else resize(event.key === 'End' ? max : width + (event.key === 'ArrowLeft' ? -24 : 24), max);
+      }}
+      style={folded ? { touchAction: 'none' } : undefined}
+    >
+      <span className="h-10 w-1 rounded-full bg-slate-300 group-hover:bg-brand-500 dark:bg-slate-600" />
+    </div>
+    {folded && <button type="button" title="展开目录" aria-label="展开目录"
+      className="w-5 border-r border-slate-200 text-slate-500 hover:bg-brand-50 hover:text-brand-600 dark:border-slate-700 dark:hover:bg-slate-800"
+      onClick={() => setFolded(false)}>
+      <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true"><path d="m7 5 5 5-5 5" /></svg>
+    </button>}
+  </aside>;
+}
