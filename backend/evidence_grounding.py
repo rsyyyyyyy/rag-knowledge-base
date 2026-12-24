@@ -107,19 +107,25 @@ def explicit_numbers(text):
 
 
 def quote_span(source, quote):
-    if (source.get('version_id') and source.get('document_version_id')
-            and source['version_id'] != source['document_version_id']):
-        return None
-    if source.get('text_sha256') and 'excerpt_start' not in source:
-        if hashlib.sha256(source['excerpt'].encode()).hexdigest() != source['text_sha256']:
-            return None
     quote = normalized(quote)
     if len(quote) < 8:
         return None
     span = locate_quote(source['excerpt'], quote)
     if span is None:
         return None
-    begin, finish = span
+    return range_span(source, *span)
+
+
+def range_span(source, begin, finish):
+    """Project an exact excerpt interval onto its original PDF words or lines."""
+    if not 0 <= begin < finish <= len(source["excerpt"]):
+        return None
+    if (source.get('version_id') and source.get('document_version_id')
+            and source['version_id'] != source['document_version_id']):
+        return None
+    if source.get('text_sha256') and 'excerpt_start' not in source:
+        if hashlib.sha256(source['excerpt'].encode()).hexdigest() != source['text_sha256']:
+            return None
     base = source.get('excerpt_start', 0)
     absolute_start, absolute_end = base + begin, base + finish
     maps = source.get('source_map', [])

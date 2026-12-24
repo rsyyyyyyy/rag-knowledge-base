@@ -4,7 +4,7 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
-from search_text import exact_document_match, match_expression
+from search_text import exact_document_match, match_expression, terms
 from document_structure import STRUCTURE_VERSION
 from paper_index import PaperIndex
 
@@ -144,6 +144,44 @@ class KnowledgeSearchService:
             """, tuple(chunk_ids))
         }
 
+    def search_children(self, question, scope, limit=8, mode="hybrid"):
+        with self.ingestion.index_lock:
+            documents = self._documents(scope)
+            hits = self.ingestion.child_index.search(question, self._active(documents), limit, mode)
+            return [{**hit, "filename": documents[hit["document_id"]].get("filename")} for hit in hits]
+
+    def _child_passages(self, question, active, limit, mode, *, use_rerank=True):
+        """Bridge ranked children to the existing page-local evidence API.
+
+        Keep child ranks while choosing the most relevant source slice first.
+        Other pages of a cross-page hit are still available for citation.
+        """
+        hits = self.ingestion.child_index.search(
+            question, active, min(150, limit * 2), mode, use_rerank=use_rerank)
+        words = set(terms(question))
+        if hits:
+            words.update(terms(hits[0].get("retrieval_query", "")))
+        candidates = {}
+        for hit in hits:
+            def priority(span):
+                excerpt = hit["content"][span["block_start"]:span["block_end"]]
+                return len(words.intersection(terms(excerpt))), len(excerpt)
+            for span in sorted(hit["spans"], key=priority, reverse=True):
+                candidates.setdefault(span["chunk_id"], hit)
+                if len(candidates) >= limit:
+                    break
+            if len(candidates) >= limit:
+                break
+        with self.catalog.connect() as db:
+            rows = self._chunks(db, list(candidates))
+        return [
+            {**rows[key], **{k: hit[k] for k in (
+                "child_id", "parent_block_id", "version_id", "rank_signals", "fusion_score", "distance")},
+             **{k: hit[k] for k in ("rrf_rank", "rerank_score") if k in hit}}
+            for key, hit in candidates.items() if key in rows
+            and rows[key]["generation"] == hit["generation"]
+        ]
+
     def search(self, question, scope, limit, mode: RetrievalMode = "hybrid"):
         if not question.strip() or limit <= 0:
             return []
@@ -164,6 +202,8 @@ class KnowledgeSearchService:
             if not active:
                 return []
             generations = [generation for generation, _ in active.values()]
+            if getattr(self.ingestion, "child_index", None) is not None:
+                return self._child_passages(question, active, limit, mode)
             if mode == "vector":
                 vector = self._vector(question, generations, limit)
                 lexical = []
@@ -217,7 +257,12 @@ class KnowledgeSearchService:
                 # per-paper body probes independently of whether a card exists.
                 missing = sorted(set(active) - represented)[:20]
                 for doc_id in missing:
-                    body.extend(self.search(query, KnowledgeScope(document_ids=[doc_id]), 2, 'hybrid'))
+                    # Coverage probes should not run another cross-encoder batch per paper.
+                    if getattr(self.ingestion, "child_index", None) is not None:
+                        body.extend(self._child_passages(
+                            query, {doc_id: active[doc_id]}, 2, "hybrid", use_rerank=False))
+                    else:
+                        body.extend(self.search(query, KnowledgeScope(document_ids=[doc_id]), 2, 'hybrid'))
             profile, warnings = (self.paper_index.search(query, active, self.profile_config_key, 150)
                                  if mode == 'multilevel' and self.paper_index else ([], []))
             by_doc, lane_ranks = {}, {}
@@ -426,6 +471,7 @@ class KnowledgeReadSession:
         return [
             {
                 "chunk_id": row["id"], "document_id": row["doc_id"],
+                **{k: row[k] for k in ("child_id", "parent_block_id") if k in row},
                 "filename": row["metadata"].get("filename"), "preview": row["content"][:180],
                 "page_index": row["metadata"].get("page_index"),
                 "version_id": row["version_id"],

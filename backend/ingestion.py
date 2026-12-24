@@ -26,11 +26,14 @@ class Ingestion:
         self.stopping = Event()
         self.worker = None
         self.on_publish = None
+        self.child_index = None
 
     def start(self, documents, resolve_path):
         self.store.initialize()
         self.store.recover()
         self._adopt_legacy(documents, resolve_path)
+        if self.child_index is not None:
+            self.child_index.sync()
         self.stopping.clear()
         self.wake.clear()
         self.worker = Thread(target=self._run, name="document-ingestion", daemon=True)
@@ -177,6 +180,12 @@ class Ingestion:
                     self._delete_generation(job_id)
                 elif previous:
                     self._delete_generation(previous)
+            if published and self.child_index is not None:
+                try:
+                    self.child_index.sync(doc_id)
+                except Exception:
+                    # The new generation already has lexical coverage. Restart repairs vectors.
+                    logger.exception("Child vector sync failed for %s", doc_id)
             if published and self.on_publish:
                 try:
                     self.on_publish(doc_id)
@@ -197,6 +206,11 @@ class Ingestion:
         with self.index_lock:
             unreferenced = self.store.remove(doc_ids)
             for doc_id in doc_ids:
+                if self.child_index is not None:
+                    try:
+                        self.child_index.sync(doc_id)
+                    except Exception:
+                        logger.exception("Could not remove child vectors for document %s", doc_id)
                 try:
                     self.collection.delete(where={"doc_id": doc_id})
                 except Exception:

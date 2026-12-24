@@ -170,6 +170,12 @@ def _resolve_chroma_dir(data_dir: Path) -> Path:
     )
 
 
+CHILD_SEARCH = os.getenv("RAG_CHILD_SEARCH") == "1"
+if CHILD_SEARCH:
+    from run_experiment import ROOT, environment
+    isolated = environment(ROOT)
+    if DATA_DIR != Path(isolated["RAG_DATA_DIR"]) or os.getenv("RAG_CHROMA_DIR") != isolated["RAG_CHROMA_DIR"]:
+        raise RuntimeError("Child retrieval requires the isolated experiment paths")
 CHROMA_DIR = _resolve_chroma_dir(DATA_DIR)
 catalog = Catalog(DATA_DIR)
 chat_history = ChatHistory(catalog)
@@ -418,6 +424,13 @@ def _parse_document_text(path: Path) -> str:
 
 
 ingestion = Ingestion(ingest_store, collection, local_embedding, _parse_document_text, chunk_text)
+if CHILD_SEARCH:
+    from child_search import ChildIndex, COLLECTION as CHILD_COLLECTION
+    from english_retrieval import EnglishEmbedding, translate_query, rerank_children
+    ingestion.child_index = ChildIndex(catalog, client.get_or_create_collection(
+        name=CHILD_COLLECTION, embedding_function=None, metadata={"hnsw:space": "cosine"}
+    ), EnglishEmbedding(), translate=translate_query,
+        rerank=rerank_children if os.getenv("RAG_CHILD_RERANK", "1") == "1" else None)
 knowledge_search = KnowledgeSearchService(ingestion)
 document_profiles = DocumentProfiles(
     knowledge_search, lambda: get_deepseek_client(), DEEPSEEK_MODEL,
@@ -1076,6 +1089,18 @@ def list_knowledge(request: DocumentListRequest):
 def search_knowledge(request: KnowledgeSearch):
     session = knowledge_search.session(request)
     return {"candidates": session.search_knowledge(request.query, request.top_k, request.retrieval_mode)}
+
+
+if CHILD_SEARCH:
+    class ChildSearchRequest(KnowledgeScope):
+        query: str = Field(min_length=1, max_length=4000)
+        top_k: int = Field(default=8, ge=1, le=50)
+        retrieval_mode: Literal["hybrid", "bm25", "vector"] = "hybrid"
+
+    @app.post("/api/knowledge/search-children")
+    def search_children(request: ChildSearchRequest):
+        hits = knowledge_search.search_children(request.query, request, request.top_k, request.retrieval_mode)
+        return {"candidates": hits, "retrieval_mode": request.retrieval_mode}
 
 
 @app.post("/api/knowledge/search-papers")

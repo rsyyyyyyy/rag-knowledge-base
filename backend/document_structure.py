@@ -3,6 +3,7 @@ import hashlib
 import json
 
 from outline import parse_heading
+from hierarchy import installed, rebuild
 
 
 STRUCTURE_VERSION = "document-sections-v1"
@@ -67,6 +68,10 @@ def replace_sections(db, doc_id, version_id, generation, records):
         "INSERT INTO section_index_versions VALUES (?, ?, ?, ?, ?, ?)",
         (generation, doc_id, version_id, STRUCTURE_VERSION, len(records), json.dumps(parser_versions)),
     )
+    # Only the experiment installs the optional block tables. Publish them in
+    # the same transaction as the source passages and chapter tree.
+    if installed(db):
+        rebuild(db, generation, len(records))
 
 
 def initialize_structure(db):

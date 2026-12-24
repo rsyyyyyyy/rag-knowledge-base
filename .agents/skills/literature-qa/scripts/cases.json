@@ -1,0 +1,806 @@
+[
+  {
+    "id": 1,
+    "question": "什么是智能体记忆？",
+    "context": "",
+    "expected": {
+      "type": "T0",
+      "target": "*",
+      "param": "",
+      "value": "",
+      "terms": ""
+    }
+  },
+  {
+    "id": 2,
+    "question": "什么是 RAG？",
+    "context": "",
+    "expected": {
+      "type": "T0",
+      "target": "*",
+      "param": "",
+      "value": "",
+      "terms": ""
+    }
+  },
+  {
+    "id": 3,
+    "question": "不参考知识库，解释一下消融实验。",
+    "context": "focus",
+    "expected": {
+      "type": "T0",
+      "target": "*",
+      "param": "",
+      "value": "",
+      "terms": ""
+    }
+  },
+  {
+    "id": 4,
+    "question": "把这段话润色一下：本文方法效果很好。",
+    "context": "",
+    "expected": {
+      "type": "T0",
+      "target": "*",
+      "param": "",
+      "value": "",
+      "terms": ""
+    }
+  },
+  {
+    "id": 5,
+    "question": "请翻译这句话：The model learns from feedback.",
+    "context": "",
+    "expected": {
+      "type": "T0",
+      "target": "*",
+      "param": "",
+      "value": "",
+      "terms": ""
+    }
+  },
+  {
+    "id": 6,
+    "question": "你好",
+    "context": "",
+    "expected": {
+      "type": "T0",
+      "target": "*",
+      "param": "",
+      "value": "",
+      "terms": ""
+    }
+  },
+  {
+    "id": 7,
+    "question": "我的知识库有哪些论文？",
+    "context": "",
+    "expected": {
+      "type": "T1",
+      "target": "*",
+      "param": "document_list",
+      "value": "",
+      "terms": ""
+    }
+  },
+  {
+    "id": 8,
+    "question": "知识库有哪些文件夹？",
+    "context": "",
+    "expected": {
+      "type": "T1",
+      "target": "*",
+      "param": "folder_list",
+      "value": "",
+      "terms": ""
+    }
+  },
+  {
+    "id": 9,
+    "question": "Agent 文件夹下有哪些论文？",
+    "context": "",
+    "expected": {
+      "type": "T1",
+      "target": "@F2",
+      "param": "document_list",
+      "value": "",
+      "terms": ""
+    }
+  },
+  {
+    "id": 10,
+    "question": "AgentAuditor 的作者是谁，哪一年发表的？",
+    "context": "",
+    "expected": {
+      "type": "T1",
+      "target": "A",
+      "param": "authors,year",
+      "value": "",
+      "terms": ""
+    }
+  },
+  {
+    "id": 11,
+    "question": "这篇论文有哪些章节？",
+    "context": "focus",
+    "expected": {
+      "type": "T1",
+      "target": "A",
+      "param": "sections",
+      "value": "",
+      "terms": ""
+    }
+  },
+  {
+    "id": 12,
+    "question": "展示 AgentAuditor 的论文卡片",
+    "context": "",
+    "expected": {
+      "type": "T1",
+      "target": "A",
+      "param": "paper_card",
+      "value": "",
+      "terms": ""
+    }
+  },
+  {
+    "id": 13,
+    "question": "展示论文摘要",
+    "context": "focus",
+    "expected": {
+      "type": "T1",
+      "target": "A",
+      "param": "abstract",
+      "value": "",
+      "terms": ""
+    }
+  },
+  {
+    "id": 14,
+    "question": "列出 2025 年发表的论文",
+    "context": "",
+    "expected": {
+      "type": "T1",
+      "target": "*",
+      "param": "document_list",
+      "value": "2025",
+      "terms": ""
+    }
+  },
+  {
+    "id": 15,
+    "question": "默认文件夹有几篇论文？",
+    "context": "",
+    "expected": {
+      "type": "T1",
+      "target": "@F1",
+      "param": "document_count",
+      "value": "",
+      "terms": ""
+    }
+  },
+  {
+    "id": 16,
+    "question": "AgentAuditor.pdf",
+    "context": "",
+    "expected": {
+      "type": "T1",
+      "target": "A",
+      "param": "document_status",
+      "value": "",
+      "terms": ""
+    }
+  },
+  {
+    "id": 17,
+    "question": "ABC.pdf 还在我的知识库吗？",
+    "context": "",
+    "expected": {
+      "type": "T1",
+      "target": "*",
+      "param": "document_status",
+      "value": "ABC.pdf",
+      "terms": ""
+    }
+  },
+  {
+    "id": 18,
+    "question": "介绍一下 AgentAuditor。",
+    "context": "",
+    "expected": {
+      "type": "T2",
+      "target": "A",
+      "param": "introduction",
+      "value": "document",
+      "terms": ""
+    }
+  },
+  {
+    "id": 19,
+    "question": "总结 AgentAuditor 的第三章。",
+    "context": "",
+    "expected": {
+      "type": "T2",
+      "target": "A",
+      "param": "summary",
+      "value": "section:3",
+      "terms": ""
+    }
+  },
+  {
+    "id": 20,
+    "question": "翻译论文摘要",
+    "context": "focus",
+    "expected": {
+      "type": "T2",
+      "target": "A",
+      "param": "translate",
+      "value": "abstract",
+      "terms": ""
+    }
+  },
+  {
+    "id": 21,
+    "question": "解释一下第 3.1 节",
+    "context": "focus",
+    "expected": {
+      "type": "T2",
+      "target": "A",
+      "param": "explain",
+      "value": "section:3.1",
+      "terms": ""
+    }
+  },
+  {
+    "id": 22,
+    "question": "翻译第 5 到第 8 页",
+    "context": "focus",
+    "expected": {
+      "type": "T2",
+      "target": "A",
+      "param": "translate",
+      "value": "page:5,8",
+      "terms": ""
+    }
+  },
+  {
+    "id": 23,
+    "question": "总结所有论文。",
+    "context": "",
+    "expected": {
+      "type": "T2",
+      "target": "*",
+      "param": "summary",
+      "value": "document",
+      "terms": ""
+    }
+  },
+  {
+    "id": 24,
+    "question": "整体比较 AgentAuditor 和 AgentProcessBench。",
+    "context": "",
+    "expected": {
+      "type": "T2",
+      "target": "A,B",
+      "param": "compare",
+      "value": "document",
+      "terms": ""
+    }
+  },
+  {
+    "id": 25,
+    "question": "分别总结 Agent 文件夹下的所有论文",
+    "context": "",
+    "expected": {
+      "type": "T2",
+      "target": "@F2",
+      "param": "summary",
+      "value": "document",
+      "terms": ""
+    }
+  },
+  {
+    "id": 26,
+    "question": "介绍第一篇。",
+    "context": "group",
+    "expected": {
+      "type": "T2",
+      "target": "B",
+      "param": "introduction",
+      "value": "document",
+      "terms": ""
+    }
+  },
+  {
+    "id": 27,
+    "question": "第二篇呢？",
+    "context": "continue",
+    "expected": {
+      "type": "T2",
+      "target": "A",
+      "param": "summary",
+      "value": "document",
+      "terms": ""
+    }
+  },
+  {
+    "id": 28,
+    "question": "另外两篇也分别总结一下。",
+    "context": "others",
+    "expected": {
+      "type": "T2",
+      "target": "B,C",
+      "param": "summary",
+      "value": "document",
+      "terms": ""
+    }
+  },
+  {
+    "id": 29,
+    "question": "知识库中有哪些关于智能体记忆的论文？",
+    "context": "",
+    "expected": {
+      "type": "T3",
+      "target": "*",
+      "param": "global",
+      "value": "",
+      "terms": "memory"
+    }
+  },
+  {
+    "id": 30,
+    "question": "AgentAuditor 使用了什么研究方法？",
+    "context": "",
+    "expected": {
+      "type": "T3",
+      "target": "A",
+      "param": "global",
+      "value": "",
+      "terms": "method,approach,technique"
+    }
+  },
+  {
+    "id": 31,
+    "question": "AgentAuditor 的第三章使用了什么算法？",
+    "context": "",
+    "expected": {
+      "type": "T3",
+      "target": "A",
+      "param": "global",
+      "value": "3",
+      "terms": "algorithm"
+    }
+  },
+  {
+    "id": 32,
+    "question": "总结所有论文的研究方法",
+    "context": "",
+    "expected": {
+      "type": "T3",
+      "target": "*",
+      "param": "per_document",
+      "value": "",
+      "terms": "method,approach"
+    }
+  },
+  {
+    "id": 33,
+    "question": "比较 AgentAuditor 和 AgentProcessBench 的实验指标",
+    "context": "",
+    "expected": {
+      "type": "T3",
+      "target": "A,B",
+      "param": "per_document",
+      "value": "",
+      "terms": "metric,indicator,measure"
+    }
+  },
+  {
+    "id": 34,
+    "question": "知识库中有没有论文使用 GPT-4？",
+    "context": "",
+    "expected": {
+      "type": "T3",
+      "target": "*",
+      "param": "global",
+      "value": "",
+      "terms": "GPT-4"
+    }
+  },
+  {
+    "id": 35,
+    "question": "所有论文分别使用了哪些大模型？",
+    "context": "",
+    "expected": {
+      "type": "T3",
+      "target": "*",
+      "param": "per_document",
+      "value": "",
+      "terms": "language model,llm"
+    }
+  },
+  {
+    "id": 36,
+    "question": "Agent 文件夹中每篇论文的实验结果如何？",
+    "context": "",
+    "expected": {
+      "type": "T3",
+      "target": "@F2",
+      "param": "per_document",
+      "value": "",
+      "terms": "result,performance,outcome"
+    }
+  },
+  {
+    "id": 37,
+    "question": "它的特征记忆是如何构建的？",
+    "context": "focus",
+    "expected": {
+      "type": "T3",
+      "target": "A",
+      "param": "global",
+      "value": "",
+      "terms": "feature memory"
+    }
+  },
+  {
+    "id": 38,
+    "question": "AgentProcessBench 的标注一致率是多少？",
+    "context": "",
+    "expected": {
+      "type": "T3",
+      "target": "B",
+      "param": "global",
+      "value": "",
+      "terms": "inter-annotator,annotator agreement,inter-rater"
+    }
+  },
+  {
+    "id": 39,
+    "question": "MAS-ProVe 比较了哪三种验证方法？",
+    "context": "",
+    "expected": {
+      "type": "T3",
+      "target": "C",
+      "param": "global",
+      "value": "",
+      "terms": "verification"
+    }
+  },
+  {
+    "id": 40,
+    "question": "哪些论文研究智能体评估的研究空白？",
+    "context": "",
+    "expected": {
+      "type": "T3",
+      "target": "*",
+      "param": "global",
+      "value": "",
+      "terms": "gap,open problem"
+    }
+  },
+  {
+    "id": 41,
+    "question": "Agent 文件夹里有哪些涉及多智能体协作的论文？",
+    "context": "",
+    "expected": {
+      "type": "T3",
+      "target": "@F2",
+      "param": "global",
+      "value": "",
+      "terms": "multi-agent,multiagent,multi agent"
+    }
+  },
+  {
+    "id": 42,
+    "question": "比较第一篇和第三篇的研究方法。",
+    "context": "group",
+    "expected": {
+      "type": "T3",
+      "target": "B,C",
+      "param": "per_document",
+      "value": "",
+      "terms": "method,approach"
+    }
+  },
+  {
+    "id": 43,
+    "question": "介绍一下它的研究方法。",
+    "context": "",
+    "expected": {
+      "type": "T3",
+      "target": "?",
+      "param": "",
+      "value": "",
+      "terms": ""
+    }
+  },
+  {
+    "id": 44,
+    "question": "总结 ABC.pdf",
+    "context": "",
+    "expected": {
+      "type": "T2",
+      "target": "!",
+      "param": "",
+      "value": "",
+      "terms": ""
+    }
+  },
+  {
+    "id": 45,
+    "question": "总结一下 Review.pdf。",
+    "context": "",
+    "expected": {
+      "type": "T2",
+      "target": "?",
+      "param": "",
+      "value": "",
+      "terms": ""
+    }
+  },
+  {
+    "id": 46,
+    "question": "总结第六篇。",
+    "context": "group",
+    "expected": {
+      "type": "T2",
+      "target": "?",
+      "param": "",
+      "value": "",
+      "terms": ""
+    }
+  },
+  {
+    "id": 47,
+    "question": "总结 ABC.pdf。",
+    "context": "partial",
+    "expected": {
+      "type": "T2",
+      "target": "?",
+      "param": "",
+      "value": "",
+      "terms": ""
+    }
+  },
+  {
+    "id": 48,
+    "question": "比较 AgentAuditor 和 ABC.pdf 的整体内容",
+    "context": "",
+    "expected": {
+      "type": "T2",
+      "target": "!",
+      "param": "",
+      "value": "",
+      "terms": ""
+    }
+  },
+  {
+    "id": 49,
+    "question": "看看默认文件夹里的 Review.pdf 的作者",
+    "context": "",
+    "expected": {
+      "type": "T1",
+      "target": "D",
+      "param": "authors",
+      "value": "",
+      "terms": ""
+    }
+  },
+  {
+    "id": 50,
+    "question": "这篇论文说的 RAG 是怎么实现的？",
+    "context": "focus",
+    "expected": {
+      "type": "T3",
+      "target": "A",
+      "param": "global",
+      "value": "",
+      "terms": "RAG,retrieval-augmented"
+    }
+  },
+  {
+    "id": 51,
+    "question": "不用参考之前的论文，什么是智能体评估？",
+    "context": "focus",
+    "expected": {
+      "type": "T0",
+      "target": "*",
+      "param": "",
+      "value": "",
+      "terms": ""
+    }
+  },
+  {
+    "id": 52,
+    "question": "分别查 AgentAuditor 和 AgentProcessBench 使用的数据集",
+    "context": "",
+    "expected": {
+      "type": "T3",
+      "target": "A,B",
+      "param": "per_document",
+      "value": "",
+      "terms": "dataset,data set,benchmark"
+    }
+  },
+  {
+    "id": 53,
+    "question": "帮我总结 AgentAuditor",
+    "context": "",
+    "expected": {
+      "type": "T2",
+      "target": "A",
+      "param": "summary",
+      "value": "document",
+      "terms": ""
+    }
+  },
+  {
+    "id": 54,
+    "question": "我的知识库目前是什么情况？",
+    "context": "",
+    "expected": {
+      "type": "T1",
+      "target": "*",
+      "param": "library_overview",
+      "value": "",
+      "terms": ""
+    }
+  },
+  {
+    "id": 55,
+    "question": "AgentAuditor 的摘要里提到了哪种基线？",
+    "context": "",
+    "expected": {
+      "type": "T3",
+      "target": "A",
+      "param": "global",
+      "value": "abstract",
+      "terms": "baseline"
+    }
+  },
+  {
+    "id": 56,
+    "question": "这次不看文献，帮我写一段开场白。",
+    "context": "others",
+    "expected": {
+      "type": "T0",
+      "target": "*",
+      "param": "",
+      "value": "",
+      "terms": ""
+    }
+  },
+  {
+    "id": 57,
+    "question": "只解释下面这句英文，不查库：Agents learn through interaction.",
+    "context": "",
+    "expected": {
+      "type": "T0",
+      "target": "*",
+      "param": "",
+      "value": "",
+      "terms": ""
+    }
+  },
+  {
+    "id": 58,
+    "question": "看看目前整个库的概况。",
+    "context": "",
+    "expected": {
+      "type": "T1",
+      "target": "*",
+      "param": "library_overview",
+      "value": "",
+      "terms": ""
+    }
+  },
+  {
+    "id": 59,
+    "question": "Agent 这个文件夹里 Review.pdf 的 DOI 是多少？",
+    "context": "",
+    "expected": {
+      "type": "T1",
+      "target": "E",
+      "param": "doi",
+      "value": "",
+      "terms": ""
+    }
+  },
+  {
+    "id": 60,
+    "question": "第二篇在哪个会议发表？",
+    "context": "group",
+    "expected": {
+      "type": "T1",
+      "target": "A",
+      "param": "venue",
+      "value": "",
+      "terms": ""
+    }
+  },
+  {
+    "id": 61,
+    "question": "能带我了解一下 MAS-ProVe 这篇文章吗？",
+    "context": "",
+    "expected": {
+      "type": "T2",
+      "target": "C",
+      "param": "introduction",
+      "value": "document",
+      "terms": ""
+    }
+  },
+  {
+    "id": 62,
+    "question": "帮忙翻译 AgentProcessBench 的第 7 页。",
+    "context": "",
+    "expected": {
+      "type": "T2",
+      "target": "B",
+      "param": "translate",
+      "value": "page:7,7",
+      "terms": ""
+    }
+  },
+  {
+    "id": 63,
+    "question": "请概括这篇的结论部分。",
+    "context": "focus",
+    "expected": {
+      "type": "T2",
+      "target": "A",
+      "param": "summary",
+      "value": "conclusion",
+      "terms": ""
+    }
+  },
+  {
+    "id": 64,
+    "question": "它做实验时采用了什么评价指标？",
+    "context": "",
+    "expected": {
+      "type": "T3",
+      "target": "?",
+      "param": "",
+      "value": "",
+      "terms": ""
+    }
+  },
+  {
+    "id": 65,
+    "question": "上次列出的第二篇和第三篇，分别用什么基准测试？",
+    "context": "group",
+    "expected": {
+      "type": "T3",
+      "target": "A,C",
+      "param": "per_document",
+      "value": "",
+      "terms": "benchmark"
+    }
+  },
+  {
+    "id": 66,
+    "question": "查一下 Agent 文件夹中哪些论文用了强化学习。",
+    "context": "",
+    "expected": {
+      "type": "T3",
+      "target": "@F2",
+      "param": "global",
+      "value": "",
+      "terms": "reinforcement learning"
+    }
+  },
+  {
+    "id": 67,
+    "question": "对整个库的论文逐篇提取实验数据集名称。",
+    "context": "",
+    "expected": {
+      "type": "T3",
+      "target": "*",
+      "param": "per_document",
+      "value": "",
+      "terms": "dataset,data set"
+    }
+  }
+]

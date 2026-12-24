@@ -1,0 +1,4 @@
+interface:
+  display_name: "文献问答 · 问题理解"
+  short_description: "解析文献问答的目标范围、上下文与四类任务参数，仅返回分类结果"
+  default_prompt: "使用 $literature-qa 判断用户问题所属类型，按协议只返回 JSON。"
