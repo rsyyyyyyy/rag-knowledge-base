@@ -1,3 +1,4 @@
+import { annotationSession } from './components/annotationSession';
 import React, { useState, useEffect, useLayoutEffect, useRef, useCallback } from 'react';
 import { renderAsync } from 'docx-preview';
 import { Icon } from '@iconify/react';
@@ -8,7 +9,7 @@ import { useChatModels } from './components/useChatModels';
 import { getCitedSources, getSourcePdfVersion } from './services/api';
 import OnlinePaperSearch, { type OnlinePaperAttachment } from './components/OnlinePaperSearch';
 import ReferenceSources, { ReferencePanel, type ReferenceFile } from './components/ReferenceSources';
-import { chatStream, listChatThreads, createChatThread, getChatThread, renameChatThread, deleteChatThread, parseFileOnly, getDocumentFileUrl, getDocumentView, getDocumentOutline, getDocumentAnnotations, createDocumentAnnotation, deleteDocumentAnnotation, getDocuments, uploadDocument, reindexDocument, replaceDocument, getFolders, createFolder, renameFolder, deleteFolder, batchOperateDocuments, searchDocuments, updateDocumentAccess, toggleDocumentFavorite, enrichDocumentMetadata, updateDocumentMetadata } from './services/api';
+import { chatStream, listChatThreads, createChatThread, getChatThread, renameChatThread, deleteChatThread, parseFileOnly, getDocumentFileUrl, getDocumentView, getDocumentOutline, getDocumentAnnotations, createDocumentAnnotation, updateDocumentAnnotation, deleteDocumentAnnotation, getDocuments, uploadDocument, reindexDocument, replaceDocument, getFolders, createFolder, renameFolder, deleteFolder, batchOperateDocuments, searchDocuments, updateDocumentAccess, toggleDocumentFavorite, enrichDocumentMetadata, updateDocumentMetadata } from './services/api';
 import DocumentSummaryPanel, { type SummaryControls } from './components/DocumentSummaryPanel';
 import IngestionStatus, { isIngestionPending } from './components/IngestionStatus';
 import SectionReader from './components/SectionReader';
@@ -29,10 +30,6 @@ const PdfReferencePreview = React.lazy(() => import('./components/PdfReferencePr
 const ResearchWorkspace = React.lazy(() => import('./components/ResearchWorkspace'));
 const VisualReading = React.lazy(() => import('./components/VisualReading'));
 const noPdfSources: Source[] = [];
-
-type AnnotationHistoryEntry =
-  | { type: 'create'; id: string }
-  | { type: 'delete'; annotation: PdfAnnotation };
 
 function clampSummaryWidth(width: number) {
   return Math.max(16, Math.min(40, width));
@@ -171,7 +168,8 @@ function App() {
   const [outlineItems, setOutlineItems] = useState<DocumentOutlineItem[]>([]);
   const outlineRequest = useRef(0);
   const [annotations, setAnnotations] = useState<PdfAnnotation[]>([]);
-  const annotationsRequest = useRef(0);
+  const marks = useRef<ReturnType<typeof annotationSession> | null>(null);
+  const saving = useRef(new Map<string, Promise<void>>());
   const [viewerPanel, setViewerPanel] = useState<'summary' | 'annotations' | 'sections' | 'profile' | 'visual'>('summary');
   const [sectionEvidence, setSectionEvidence] = useState<Source[]>([]);
   const [sectionSelectionId, setSectionSelectionId] = useState(0);
@@ -180,8 +178,17 @@ function App() {
     setSectionSelectionId(value => value + 1);
     setPdfPageJump(null);
   }, []);
-  const annotationHistory = useRef<AnnotationHistoryEntry[]>([]);
   const [canUndo, setCanUndo] = useState(false);
+  useEffect(() => {
+    const warn = (event: BeforeUnloadEvent) => {
+      if (marks.current?.pending.size || saving.current.size) {
+        event.preventDefault();
+        event.returnValue = true;
+      }
+    };
+    window.addEventListener('beforeunload', warn);
+    return () => window.removeEventListener('beforeunload', warn);
+  }, []);
   const handlePdfPreviewError = useCallback(() => setDocumentViewError('无法加载 PDF 原件。'), []);
   const [readerPage, setReaderPage] = useState(0);
   const [readerDocs, setReaderDocs] = useState<Document[]>([]);
@@ -1104,9 +1111,14 @@ function App() {
     setDocumentViewError('');
     const outlineId = ++outlineRequest.current;
     setOutlineItems([]);
-    const annotationId = ++annotationsRequest.current;
+    if (marks.current?.pending.size) {
+      const key = marks.current.key;
+      const done = Promise.all([...marks.current.pending]).then(() => {});
+      saving.current.set(key, done);
+      void done.then(() => { if (saving.current.get(key) === done) saving.current.delete(key); });
+    }
+    marks.current = null;
     setAnnotations([]);
-    annotationHistory.current = [];
     setCanUndo(false);
     setViewerPanel(initialPanel);
     if (String(doc.metadata.file_type).toLowerCase() === '.pdf') {
@@ -1136,11 +1148,16 @@ function App() {
         if (view.smart_reading) setViewerPanel('profile');
         if (view.view_type === 'pdf' && view.version_id) {
           const versionId = view.version_id;
-          void getDocumentAnnotations(doc.id, versionId).then(items => {
-            if (annotationId === annotationsRequest.current) setAnnotations(items);
-          }).catch(() => {
-            if (annotationId === annotationsRequest.current) setAnnotations([]);
-          });
+          const key = JSON.stringify([doc.id, versionId]);
+          const session = annotationSession(doc.id, versionId, {
+            create: createDocumentAnnotation, update: updateDocumentAnnotation, remove: deleteDocumentAnnotation,
+          }, (items, undo) => {
+            if (marks.current === session) { setAnnotations(items); setCanUndo(undo); }
+          }, error => message.error(error));
+          marks.current = session;
+          void Promise.resolve(saving.current.get(key)).then(() => getDocumentAnnotations(doc.id, versionId))
+            .then(items => session.load(items))
+            .catch(() => { if (marks.current === session) message.error('标注加载失败，请重新打开文献。'); });
         }
       }
     } catch (error) {
@@ -1408,63 +1425,8 @@ function App() {
   const smartReading = !!(documentView?.smart_reading && activePdfVersionId && !documentViewLoading);
   const visibleAnnotations = annotations.filter(annotation => annotation.kind !== 'note');
 
-  const pushAnnotationHistory = useCallback((entry: AnnotationHistoryEntry) => {
-    annotationHistory.current.push(entry);
-    if (annotationHistory.current.length > 50) annotationHistory.current.shift();
-    setCanUndo(true);
-  }, []);
-
-  const undoAnnotation = useCallback(async () => {
-    const entry = annotationHistory.current.pop();
-    if (!entry) {
-      setCanUndo(false);
-      return;
-    }
-    if (!selectedDocument || !activePdfVersionId) {
-      setCanUndo(annotationHistory.current.length > 0);
-      return;
-    }
-    try {
-      if (entry.type === 'create') {
-        await deleteDocumentAnnotation(selectedDocument.id, entry.id);
-        setAnnotations(previous => previous.filter(item => item.id !== entry.id));
-      } else if (entry.type === 'delete') {
-        const restored = await createDocumentAnnotation(selectedDocument.id, activePdfVersionId, {
-          page_index: entry.annotation.page_index,
-          kind: entry.annotation.kind,
-          color: entry.annotation.color,
-          rects: entry.annotation.rects,
-          quote: entry.annotation.quote,
-          note: entry.annotation.note,
-        });
-        setAnnotations(previous => [...previous, restored]);
-      }
-    } catch (error) {
-      annotationHistory.current.push(entry);
-      message.error(error instanceof Error ? error.message : '撤销失败。');
-    } finally {
-      setCanUndo(annotationHistory.current.length > 0);
-    }
-  }, [selectedDocument, activePdfVersionId]);
-
-  const removeAnnotation = useCallback(async (id: string) => {
-    if (!selectedDocument) return;
-    const target = annotations.find(item => item.id === id);
-    try {
-      await deleteDocumentAnnotation(selectedDocument.id, id);
-      setAnnotations(previous => previous.filter(item => item.id !== id));
-      if (target) {
-        // A delete supersedes earlier undo entries for the same annotation.
-        annotationHistory.current = annotationHistory.current.filter(
-          entry => !('id' in entry && entry.id === id),
-        );
-        pushAnnotationHistory({ type: 'delete', annotation: target });
-      }
-    } catch (error) {
-      message.error(error instanceof Error ? error.message : '删除标注失败。');
-      throw error;
-    }
-  }, [annotations, selectedDocument, pushAnnotationHistory]);
+  const undoAnnotation = useCallback(() => marks.current?.undo(), []);
+  const removeAnnotation = useCallback((id: string) => marks.current?.remove(id), []);
 
   useEffect(() => {
     const handleUndoShortcut = (event: KeyboardEvent) => {
@@ -2652,18 +2614,9 @@ function App() {
                             selectionId={sectionSelectionId} onError={handlePdfPreviewError}
                             onNavigation={setPdfNavigation} onPageChange={setReaderPage} pageJump={pdfPageJump}
                             annotations={visibleAnnotations}
-                            onCreateAnnotation={activePdfVersionId ? async draft => {
-                              if (!activePdfVersionId) return;
-                              const versionId = activePdfVersionId;
-                              try {
-                                const created = await createDocumentAnnotation(selectedDocument.id, versionId, draft);
-                                setAnnotations(previous => [...previous, created]);
-                                pushAnnotationHistory({ type: 'create', id: created.id });
-                              } catch (error) {
-                                message.error(error instanceof Error ? error.message : '保存标注失败。');
-                                throw error;
-                              }
-                            } : undefined} />
+                            onCreateAnnotation={activePdfVersionId ? marks.current?.create : undefined}
+                            onUpdateAnnotation={marks.current?.update}
+                            onRemoveAnnotation={removeAnnotation} />
                         </React.Suspense>
                       </div>
                     )}

@@ -1,10 +1,11 @@
+import { AnnotationTools } from './AnnotationTools';
 import {
   getDocument, GlobalWorkerOptions, TextLayer,
   type PDFPageProxy, type PDFDocumentProxy,
 } from 'pdfjs-dist';
 // Bundle as a JS worker. Some Windows static hosts serve .mjs as text/plain.
 import workerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?worker&url';
-import { Fragment, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type {
   AnnotationDraft, AnnotationKind, PdfAnnotation, Source,
 } from '../services/api';
@@ -97,39 +98,17 @@ interface PdfReferencePreviewProps {
   selectionId?: number;
   focusedCitation?: number;
   annotations?: PdfAnnotation[];
-  onCreateAnnotation?: (draft: AnnotationDraft) => Promise<void>;
+  onCreateAnnotation?: (draft: AnnotationDraft) => void;
+  onUpdateAnnotation?: (id: string, draft: AnnotationDraft) => void;
+  onRemoveAnnotation?: (id: string) => void;
 }
 
 type PageRect = NonNullable<Source['rects']>[number];
 const emptyRects: PageRect[] = [];
 
-interface AnnotationSelection {
-  pageIndex: number;
-  rects: [number, number, number, number][];
-  quote: string;
-}
-
-function selectionRects(range: Range, pageRect: DOMRect): [number, number, number, number][] {
-  const rects: [number, number, number, number][] = [];
-  for (const clientRect of Array.from(range.getClientRects())) {
-    if (clientRect.width < 1 || clientRect.height < 1) continue;
-    const centerX = clientRect.left + clientRect.width / 2;
-    const centerY = clientRect.top + clientRect.height / 2;
-    if (centerX < pageRect.left || centerX > pageRect.right
-      || centerY < pageRect.top || centerY > pageRect.bottom) continue;
-    const x0 = Math.max(0, (clientRect.left - pageRect.left) / pageRect.width);
-    const y0 = Math.max(0, (clientRect.top - pageRect.top) / pageRect.height);
-    const x1 = Math.min(1, (clientRect.right - pageRect.left) / pageRect.width);
-    const y1 = Math.min(1, (clientRect.bottom - pageRect.top) / pageRect.height);
-    if (x1 - x0 < 0.002 || y1 - y0 < 0.002) continue;
-    rects.push([x0, y0, x1, y1]);
-  }
-  return rects;
-}
-
-function PdfPage({
+const PdfPage = memo(function PdfPage({
   page, pageNumber, ratio, requestPage, scroller, width, rects,
-  annotations, annotationMode, onSelect,
+  annotations,
 }: {
   page?: PDFPageProxy;
   pageNumber: number;
@@ -139,8 +118,6 @@ function PdfPage({
   width: number;
   rects: PageRect[];
   annotations: PdfAnnotation[];
-  annotationMode: AnnotationKind | null;
-  onSelect?: (selection: AnnotationSelection) => void;
 }) {
   const frame = useRef<HTMLDivElement>(null);
   const surface = useRef<HTMLDivElement>(null);
@@ -149,19 +126,6 @@ function PdfPage({
   const [failed, setFailed] = useState(false);
   const natural = page?.getViewport({ scale: 1 });
   const naturalWidth = natural?.width;
-
-  const finishTextSelection = () => {
-    if (!annotationMode || !onSelect || !frame.current) return;
-    const selection = window.getSelection();
-    if (!selection || selection.isCollapsed || selection.rangeCount === 0) return;
-    const pageRect = frame.current.getBoundingClientRect();
-    if (!pageRect.width || !pageRect.height) return;
-    const rects = selectionRects(selection.getRangeAt(0), pageRect);
-    if (!rects.length) return;
-    const quote = selection.toString().trim().replace(/\s+/g, ' ').slice(0, 2000);
-    selection.removeAllRanges();
-    onSelect({ pageIndex: pageNumber - 1, rects, quote });
-  };
 
   useEffect(() => {
     const element = frame.current;
@@ -251,8 +215,7 @@ function PdfPage({
   return (
     <div ref={frame} data-pdf-page={pageNumber} aria-label={`PDF 第 ${pageNumber} 页`}
       role="group" className="relative mx-auto bg-white shadow-sm"
-      style={{ width, aspectRatio: natural ? natural.width / natural.height : ratio }}
-      onMouseUp={finishTextSelection}>
+      style={{ width, aspectRatio: natural ? natural.width / natural.height : ratio }}>
       <div ref={surface} className="peer absolute inset-0" />
       {!failed && <div className="absolute inset-0 hidden items-center justify-center text-xs text-slate-500 peer-empty:flex">
         正在绘制第 {pageNumber} 页…
@@ -294,7 +257,11 @@ function PdfPage({
       ))}
     </div>
   );
-}
+}, (a, b) =>
+  a.page === b.page && a.pageNumber === b.pageNumber && a.ratio === b.ratio &&
+  a.width === b.width && a.scroller === b.scroller && a.requestPage === b.requestPage &&
+  a.rects.length === b.rects.length && a.rects.every((rect, i) => rect === b.rects[i]) &&
+  a.annotations.length === b.annotations.length && a.annotations.every((item, i) => item === b.annotations[i]));
 
 // Pages have a fixed pixel width until the next React commit. Remember the
 // point in the old layout even if dragging has already resized the container.
@@ -322,7 +289,7 @@ function readingPoint(scroller: HTMLDivElement, width: number, height: number, p
 
 export default function PdfReferencePreview({
   url, sources, onError, onNavigation, onPageChange, pageJump, selectionId, focusedCitation,
-  annotations = [], onCreateAnnotation,
+  annotations = [], onCreateAnnotation, onUpdateAnnotation, onRemoveAnnotation,
 }: PdfReferencePreviewProps) {
   const [annotationMode, setAnnotationMode] = useState<AnnotationKind | null>(null);
   const [preview, setPreview] = useState<{ pdf: PDFDocumentProxy; initialPage: PDFPageProxy } | null>(null);
@@ -373,43 +340,6 @@ export default function PdfReferencePreview({
     current.push(annotation);
     annotationsByPage.set(annotation.page_index, current);
   }
-  const createFromSelection = async (kind: AnnotationKind, { pageIndex, rects, quote }: AnnotationSelection) => {
-    if (!onCreateAnnotation) return;
-    try {
-      await onCreateAnnotation({
-        page_index: pageIndex,
-        kind,
-        color: kind === 'highlight' ? '#facc15' : '#2563eb',
-        rects,
-        quote,
-        note: '',
-      });
-    } catch {
-      // The parent shows the error message.
-    }
-  };
-  const handleSelection = (selection: AnnotationSelection) => {
-    if (!annotationMode) return;
-    void createFromSelection(annotationMode, selection);
-  };
-  const applyCurrentSelection = (kind: AnnotationKind) => {
-    const selection = window.getSelection();
-    if (!selection || selection.isCollapsed || selection.rangeCount === 0) return;
-    const range = selection.getRangeAt(0);
-    const node = range.startContainer.nodeType === Node.ELEMENT_NODE
-      ? range.startContainer as Element
-      : range.startContainer.parentElement;
-    const page = node?.closest<HTMLElement>('[data-pdf-page]');
-    if (!page) return;
-    const pageRect = page.getBoundingClientRect();
-    if (!pageRect.width || !pageRect.height) return;
-    const rects = selectionRects(range, pageRect);
-    if (!rects.length) return;
-    const quote = selection.toString().trim().replace(/\s+/g, ' ').slice(0, 2000);
-    const pageIndex = Number(page.dataset.pdfPage) - 1;
-    selection.removeAllRanges();
-    void createFromSelection(kind, { pageIndex, rects, quote });
-  };
   const evidence = sources.flatMap((source, index) => {
     const pageIndex = source.page_index;
     const rects = source.rects ?? [];
@@ -567,12 +497,12 @@ export default function PdfReferencePreview({
           <div role="group" aria-label="标注工具" className="flex items-center gap-0.5 rounded-lg bg-slate-100 p-0.5 dark:bg-slate-800">
             {(['highlight', 'underline'] as const).map(kind => (
               <button key={kind} type="button" aria-pressed={annotationMode === kind}
+                title={annotationMode === kind ? '退出连续标注 (Esc)' : kind === 'highlight' ? '连续高亮 · 划词后按 H 单次高亮' : '连续下划线 · 划词后按 U 单次标注'}
                 className="flex h-7 items-center gap-1 rounded-md px-2 transition-colors hover:bg-white aria-pressed:bg-white aria-pressed:text-brand-700 aria-pressed:shadow-sm dark:hover:bg-slate-700 dark:aria-pressed:bg-slate-600 dark:aria-pressed:text-white"
                 onMouseDown={event => event.preventDefault()}
                 onClick={() => {
                   const next = annotationMode === kind ? null : kind;
                   setAnnotationMode(next);
-                  if (next) applyCurrentSelection(next);
                 }}>
                 <svg aria-hidden="true" width="15" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
                   {kind === 'highlight' ? <path d="m3 9 7-7 4 4-7 7-4-4Zm1 1-2 3h4" /> : <path d="M4 2v5a4 4 0 0 0 8 0V2" />}
@@ -603,6 +533,9 @@ export default function PdfReferencePreview({
           </div>
         )}
       </div>
+      {scroller && onCreateAnnotation && <AnnotationTools key={url} scroller={scroller} annotations={annotations}
+        mode={annotationMode} setMode={setAnnotationMode} create={onCreateAnnotation}
+        update={onUpdateAnnotation} remove={onRemoveAnnotation} />}
       <div ref={setScroller} tabIndex={0} aria-label="PDF 全文页面"
         className="min-h-0 flex-1 overflow-auto overscroll-contain [overflow-anchor:none] rounded bg-slate-200 dark:bg-slate-800">
         {!canRead && <p role="status" className="p-3">正在加载 PDF 全文…</p>}
@@ -613,9 +546,7 @@ export default function PdfReferencePreview({
             <PdfPage key={index + 1} page={pages.get(index + 1)} pageNumber={index + 1}
               ratio={initialRatio} requestPage={requestPage} scroller={scroller}
               width={availableWidth * zoom} rects={highlights.get(index) ?? emptyRects}
-              annotations={annotationsByPage.get(index) ?? []}
-              annotationMode={annotationMode}
-              onSelect={onCreateAnnotation ? handleSelection : undefined} />
+              annotations={annotationsByPage.get(index) ?? []} />
           ))}
         </div>}
       </div>
