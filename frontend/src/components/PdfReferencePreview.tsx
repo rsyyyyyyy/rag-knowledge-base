@@ -5,7 +5,7 @@ import {
 } from 'pdfjs-dist';
 // Bundle as a JS worker. Some Windows static hosts serve .mjs as text/plain.
 import workerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?worker&url';
-import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type {
   AnnotationDraft, AnnotationKind, PdfAnnotation, Source,
 } from '../services/api';
@@ -234,7 +234,10 @@ const PdfPage = memo(function PdfPage({
         </div>
       )}
       {annotations.map(annotation => (
-        <Fragment key={annotation.id}>
+        // A browser range may return overlapping parent and child text boxes.
+        // Composite the whole mark once so overlaps keep the same tint.
+        <div key={annotation.id} className="pointer-events-none absolute inset-0"
+          style={{ opacity: annotation.kind === 'highlight' ? 0.35 : 1 }}>
           {annotation.rects.map((rect, index) => {
             const [x0, y0, x1, y1] = rect;
             const box = {
@@ -243,7 +246,7 @@ const PdfPage = memo(function PdfPage({
             };
             const style = annotation.kind === 'underline'
               ? { ...box, borderBottom: `3px solid ${annotation.color}` }
-              : { ...box, backgroundColor: annotation.color, opacity: 0.35 };
+              : { ...box, backgroundColor: annotation.color };
             return (
               <div
                 key={index}
@@ -253,7 +256,7 @@ const PdfPage = memo(function PdfPage({
               />
             );
           })}
-        </Fragment>
+        </div>
       ))}
     </div>
   );
