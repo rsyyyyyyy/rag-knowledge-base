@@ -1,5 +1,5 @@
 import type { ExperimentSheet } from '../services/academic';
-import { candidates, numeric, type Kind } from './experimentData.ts';
+import { candidates, example, numeric, type Kind } from './experimentData.ts';
 
 export const rankingSample = `训练轮次,MRR@10 (%),nDCG@10 (%),MAP@10 (%)
 1,42.0,51.0,35.0
@@ -89,7 +89,7 @@ function columnNames(row: string[]) {
   });
 }
 
-export function parseTable(input: string, selected: TableFormat = 'auto') {
+export function parseTable(input: string, selected: TableFormat = 'auto', hasHeader: boolean | 'auto' = true) {
   if (input.length > 4_000_000) throw new Error('表格超过 400 万字符，请分批粘贴。');
   const text = input.replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n');
   const header = text.match(/^.*\S.*$/m)?.[0];
@@ -103,9 +103,12 @@ export function parseTable(input: string, selected: TableFormat = 'auto') {
     if (row.some(s => s.length > 4096)) throw new Error('单个单元格最多 4096 个字符。');
     if (!row.some(Boolean)) continue;
     if (!sheet.columns.length) {
-      if (row.filter(Boolean).every(s => numeric(s) !== null)) throw new Error('首行全是数值，请补上列名。');
-      sheet.columns = columnNames(row);
-      continue;
+      sheet.has_header = hasHeader === 'auto' ? !row.some(s => numeric(s) !== null) : hasHeader;
+      if (sheet.has_header && row.filter(Boolean).every(s => numeric(s) !== null)) {
+        throw new Error('首行全是数值，请补上列名或取消勾选“首行为表头”。');
+      }
+      sheet.columns = columnNames(sheet.has_header ? row : row.map(() => ''));
+      if (sheet.has_header) continue;
     }
     if (row.length !== sheet.columns.length) {
       throw new Error('第 ' + line + ' 行有 ' + row.length + ' 列，表头有 ' + sheet.columns.length +
@@ -132,10 +135,17 @@ export function chartDefaults(sheet: ExperimentSheet, available = candidates(she
   return { x, measures, kind, total: metrics.length };
 }
 
-// Keep the simulation notice when the sample is pasted as TSV or opened as CSV.
+// Match cell contents even if a copied example has renamed headers. Edits to
+// in-app samples also carry explicit provenance independently of this check.
 const sample = parseTable(rankingSample).sheet;
+function sameData(sheet: ExperimentSheet, template: ExperimentSheet) {
+  return sheet.columns.length === template.columns.length && sheet.rows.length === template.rows.length &&
+    sheet.rows.every((row, i) => row.every((v, j) =>
+      (numeric(v) ?? v) === (numeric(template.rows[i][j]) ?? template.rows[i][j])));
+}
 export function isRankingSample(sheet: ExperimentSheet) {
-  return sheet.columns.length === sample.columns.length && sheet.rows.length === sample.rows.length &&
-    sheet.columns.every((s, i) => s === sample.columns[i]) &&
-    sheet.rows.every((row, i) => row.every((v, j) => numeric(v) === numeric(sample.rows[i][j])));
+  return sameData(sheet, sample);
+}
+export function isSimulation(sheet: ExperimentSheet) {
+  return !!sheet.simulated || isRankingSample(sheet) || sameData(sheet, example);
 }

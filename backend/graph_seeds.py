@@ -2,11 +2,14 @@
 
 import json
 import re
-from pathlib import PureWindowsPath
+from collections import OrderedDict
+from copy import deepcopy
+from pathlib import Path, PureWindowsPath
+from threading import Lock
 
 from graph_entities import extract_entities
 from metadata_enrichment import normalize_doi
-from research_discovery import AFTER_REFERENCE, REFERENCE, _list, _paper, _reference_source
+from research_discovery import REFERENCE, _list, _paper, _reference_source
 from search_text import normalized
 
 
@@ -73,25 +76,6 @@ def _keywords(title, metadata, opening):
     return result[:10]
 
 
-def _reference_parts(text):
-    """Parse only bounded bibliography entries; never substitute arbitrary chunk text."""
-    markers = list(_NUMBERED.finditer(text))
-    if markers and (markers[0][1] or not text[:markers[0].start()].strip()):
-        for i, marker in enumerate(markers):
-            end = markers[i + 1].start() if i + 1 < len(markers) else len(text)
-            yield int(marker[1] or marker[2]), text[marker.end():end].strip()
-        return
-    # Author-year styles can have several entries in one chunk. Do not bind
-    # a DOI to a different author's title when the entry boundary is unclear.
-    years = list(_YEAR.finditer(text))
-    if len(years) <= 1:
-        yield None, text
-        return
-    for i, year in enumerate(years):
-        end = years[i+1].start() if i+1 < len(years) else len(text)
-        yield None, text[year.start():end]
-
-
 def _reference_title(entry, number):
     chinese = _BOOK_TYPE.search(entry)
     if chinese:
@@ -112,61 +96,99 @@ def _reference_title(entry, number):
     return ""
 
 
-def _references(db, paper, generation):
-    seen = set()
-    in_refs = False
-    for chunk, content in db.execute(
-            "SELECT id,content FROM indexed_chunks WHERE generation=? ORDER BY rowid LIMIT 640", (generation,)):
-        heading = REFERENCE.search(content)
-        if heading:
-            in_refs = True
-            content = content[heading.end():]
-        if not in_refs:
+_CACHE, _LOCK = OrderedDict(), Lock()
+
+
+def _family(entry):
+    """Only infer a surname for unambiguous Latin initial formats."""
+    text = _NUMBERED.sub("", entry, count=1).lstrip()
+    match = re.match(r"([A-ZÀ-Þ][^\W\d_]{2,32}),\s*[A-Z]\.", text)
+    if not match:
+        match = re.match(r"(?:[A-Z]\.\s*){1,3}([A-ZÀ-Þ][^\W\d_]{2,32})[,.]", text)
+    return match[1].casefold() if match else ""
+
+
+def _references(db, paper, generation, directory=None):
+    """Reuse immutable active-generation evidence when browsing or asking the graph."""
+    database = db.execute("PRAGMA database_list").fetchone()[2]
+    version = paper["version_id"]
+    stamp = None
+    if directory and re.fullmatch(r"[0-9a-f]{64}", version):
+        try:
+            stat = (Path(directory) / "uploads" / (version + ".pdf")).stat()
+            stamp = (stat.st_mtime_ns, stat.st_size)
+        except OSError:
+            pass
+    key = (database, str(directory), generation, version, paper["id"], paper["filename"], paper["doi"], stamp)
+    if database:
+        with _LOCK:
+            if key in _CACHE:
+                _CACHE.move_to_end(key)
+                return deepcopy(_CACHE[key])
+    records = list(_reference_rows(db, paper, generation, directory))
+    if database:
+        with _LOCK:
+            _CACHE[key] = deepcopy(records)
+            while len(_CACHE) > 96:
+                _CACHE.popitem(last=False)
+    return records
+
+
+def _reference_rows(db, paper, generation, directory):
+    """Identifiable local entries. Never use a raw body fragment as a remote query."""
+    from local_references import _parse, reference_pages
+    from evidence_grounding import locate_quote
+
+    version = paper["version_id"]
+    pages = reference_pages(db, generation, version, directory)
+    entries = _parse(pages, graph=True)
+    if not entries:
+        return
+    chunks = {}
+    for chunk, text, idx in db.execute("""
+        SELECT id,content,json_extract(metadata,'$.page_index') FROM indexed_chunks
+        WHERE generation=? AND json_valid(metadata)
+        AND COALESCE(json_extract(metadata,'$.version_id'),?)=? ORDER BY rowid
+    """, (generation, version, version)):
+        page = idx + 1 if isinstance(idx, int) and idx >= 0 else None
+        chunks.setdefault(page, []).append((chunk, text))
+
+    rows, seen = {}, set()
+    for entry in entries:
+        title, doi, arxiv, page = (entry[k] for k in ("title", "doi", "arxiv", "page"))
+        if (len(title) > 240 or len(title) < 16 and len(re.findall(r"[\u3400-\u9fff]", title)) < 6
+                or not re.search(r"[^\W\d_]{3}", title)):
+            title = ""
+        key = doi or arxiv or (normalized(title), entry["year"])
+        if not (title or doi or arxiv) or key in seen or doi and doi == paper["doi"]:
             continue
-        end = AFTER_REFERENCE.search(content) or re.search(
-            r"(?m)^\s*[A-Z](?:\.\d+)?\s+[A-Z][^.,;:\n]{3,58}$", content)
-        if end:
-            content = content[:end.start()]
-        row = None
-        for number, entry in _reference_parts(content):
-            raw_title = _reference_title(entry, number)
-            title = _clean(raw_title)
-            if (len(title) > 240 or _PRIVATE.search(title)
-                    or (len(title) < 16 and len(re.findall(r"[\u3400-\u9fff]", title)) < 6)
-                    or not re.search(r"[^\W\d_]{3}", title)):
-                title = ""
-            found = list(_DOI.finditer(entry))
-            arxiv_ids = list(_ARXIV.finditer(entry))
-            arxiv = f"{arxiv_ids[0][1]}.{arxiv_ids[0][2]}" if len(arxiv_ids) == 1 else ""
-            if len(found) == 1 and title and entry.find(raw_title) < found[0].start():
-                pairs = [(title, raw_title, _doi(found[0][0]))]
-            else:
-                pairs = [(title, raw_title, "")] if title else []
-                pairs += [("", m[0], _doi(m[0])) for m in found]
-            if not pairs and arxiv:
-                pairs.append(("", arxiv_ids[0][0], ""))
-            if len(pairs) > 1:
-                arxiv = ""
-            for name, quote, doi in pairs:
-                key = doi or arxiv or normalized(name)
-                if not key or key in seen or doi and doi == paper["doi"]:
-                    continue
-                if not row:
-                    row = db.execute("SELECT id,content,metadata FROM indexed_chunks WHERE generation=? AND id=?",
-                                     (generation, chunk)).fetchone()
-                try:
-                    proof = _reference_source(paper, paper["version_id"], row, quote)
-                except (KeyError, ValueError, TypeError):
-                    continue
-                if proof:
-                    seen.add(key)
-                    date = re.search(r"(?<!\d)(?:18|19|20)\d{2}(?!\d)", _DOI.sub("", entry))
-                    yield {"doi": doi, "arxiv": arxiv, "title": name, "number": number, "proof": proof,
-                           "year": int(date[0]) if date else None}
-                    if len(seen) == 120:
-                        return
-        if end:
-            break
+        quote = title or doi or "arXiv:" + arxiv
+        # Prefer the verbatim title with its PDF coordinates. Split titles can
+        # straddle index chunks or pages. In that case explicitly stay at page
+        # precision instead of borrowing rectangles from the next entry.
+        proof = None
+        for chunk, text in chunks.get(page, ()):
+            if not locate_quote(text, quote):
+                continue
+            if chunk not in rows:
+                rows[chunk] = db.execute(
+                    "SELECT id,content,metadata FROM indexed_chunks WHERE generation=? AND id=?",
+                    (generation, chunk)).fetchone()
+            try:
+                proof = _reference_source(paper, version, rows[chunk], quote)
+            except (KeyError, TypeError, ValueError):
+                pass
+            if proof:
+                break
+        if not proof and page is not None:
+            proof = {"id": paper["id"], "document_version_id": version, "version_id": version,
+                     "filename": paper["filename"], "page_index": page - 1, "rects": [],
+                     "excerpt": entry["text"][:1200], "citation_precision": "page"}
+        if proof:
+            seen.add(key)
+            yield {"title": title, "doi": doi, "arxiv": arxiv, "proof": proof,
+                   "family": _family(entry["text"]),
+                   "number": entry["number"], "year": entry["year"]}
 
 
 def _reference_numbers(label, excerpt):
@@ -176,7 +198,7 @@ def _reference_numbers(label, excerpt):
     return [int(n) for n in re.findall(r"\d{1,4}", match[1])] if match else []
 
 
-def _profile(db, paper, metadata, version, generation):
+def _profile(db, paper, metadata, version, generation, directory):
     opening = "\n".join(row[0] for row in db.execute(
         "SELECT content FROM indexed_chunks WHERE generation=? AND json_valid(metadata) "
         "AND COALESCE(json_extract(metadata,'$.version_id'),?)=? ORDER BY rowid LIMIT 12",
@@ -189,7 +211,7 @@ def _profile(db, paper, metadata, version, generation):
         abstract = _AFTER_ABSTRACT.split(body, maxsplit=1)[0]
     paper.update(version_id=version, abstract=_clean(abstract[:3500]),
                  keywords=_keywords(paper["title"], metadata, opening), facts=[])
-    paper["references"] = list(_references(db, paper, generation))
+    paper["references"] = _references(db, paper, generation, directory)
 
 
 def load_seeds(catalog, document_ids: list[str]) -> tuple[list[dict], list[dict]]:
@@ -210,7 +232,7 @@ def load_seeds(catalog, document_ids: list[str]) -> tuple[list[dict], list[dict]
             if doc_id in wanted and generation:
                 selected[doc_id] = paper.copy()
                 versions[doc_id] = (version, generation)
-                _profile(db, selected[doc_id], meta, version, generation)
+                _profile(db, selected[doc_id], meta, version, generation, getattr(catalog, "directory", None))
         seeds = [selected[k] for k in dict.fromkeys(document_ids) if k in selected]
         if seeds:
             entities, links = extract_entities(db, seeds, versions)

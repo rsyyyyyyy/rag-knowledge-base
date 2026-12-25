@@ -63,6 +63,22 @@ class GraphAuthorsTest(TestCase):
         edges = self.graph(["Anonymous", "Jane Doe"], "* Corresponding author.")
         self.assertEqual(edges["Jane Doe"]["author_roles"], [])
 
+    def test_adjacent_footnotes_and_metadata_variant(self):
+        edges = self.graph(["Jane Roe", "Alex J Park", "Bob Lee", "Zhao Wei"],
+                           "JaneRoe1∗ AlexPark1,2∗ BobLee3† ZhaoWei2†",
+                           "∗Equal contribution. †Corresponding authors.")
+        for name in ["Jane Roe", "Alex Park"]:
+            self.assertEqual(edges[name]["author_roles"], ["co_first"])
+        self.assertEqual(edges["Alex Park"]["metadata_name"], "Alex J Park")
+        for name in ["Bob Lee", "Zhao Wei"]:
+            self.assertEqual(edges[name]["author_roles"], ["corresponding"])
+            self.assertEqual(len(edges[name]["examples"]), 2)
+
+    def test_ambiguous_abbreviation_does_not_transfer_authorship(self):
+        edges = self.graph(["Jane Roe", "Alex J Park", "Alex K Park"],
+                           "JaneRoe1 AlexPark2†", "†Corresponding author.")
+        self.assertFalse(any('corresponding' in e['author_roles'] for e in edges.values()))
+
     def test_ignore_reference_section_and_unexplained_last_position(self):
         edges = self.graph(["Jo Lee", "Ming Lin"], "Jo Lee and Ming Lin*\nReferences\nCorresponding author: Ming Lin")
         self.assertEqual(edges["Ming Lin"]["author_roles"], [])

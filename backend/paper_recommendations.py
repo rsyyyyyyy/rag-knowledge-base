@@ -19,11 +19,15 @@ def _facts(entities, links):
         if not node or not link.get("proof"):
             continue
         kind, verb = node["kind"], link["kind"]
+        if kind == "dataset" and link.get("dataset_role") == "pretraining":
+            continue
         if (kind, verb) not in {("topic", "studies"), ("method", "uses"), ("dataset", "uses"),
                                 ("problem", "addresses")}:
             continue
         facts[link["source"]][kind, _key(node["label"])] = {
             "name": node["label"], "proof": link["proof"], "question": link.get("question"),
+            "question_origin": link.get("question_origin"),
+            "usage": link["label"] if kind == "dataset" and link.get("dataset_role") else None,
         }
     return facts
 
@@ -129,7 +133,10 @@ def rank_papers(papers, vectors, edges, entities, links, interests, seed_id, tok
                     if identity[1] not in requested_resources[kind]:
                         continue
                     strength += 1
-                add(kind, strength, fact["name"], [fact["proof"], other["proof"]], origin)
+                label = fact["name"]
+                if kind == "dataset" and fact["usage"] and other["usage"] and fact["usage"] != other["usage"]:
+                    label += f"（本篇{fact['usage']}，起点{other['usage']}）"
+                add(kind, strength, label, [fact["proof"], other["proof"]], origin)
             for link in pairs[origin, key]:
                 kind = link["kind"]
                 if kind == "citation":
@@ -167,7 +174,8 @@ def rank_papers(papers, vectors, edges, entities, links, interests, seed_id, tok
         item = {"id": key, "signals": evidence, "reasons": reasons[:3]}
         problem = next((f for f in facts[key].values() if f["question"]), None)
         if problem:
-            item.update(question=problem["question"], question_proof=problem["proof"])
+            item.update(question=problem["question"], question_proof=problem["proof"],
+                        question_origin=problem["question_origin"])
         priority = ("interest" not in signals, paper["read"], -score, -(paper["year"] or 0), key)
         ranked.append((priority, item))
 

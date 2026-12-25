@@ -60,6 +60,21 @@ test('each timeline runs from earliest to latest with undated papers last', () =
   assert.deepEqual(ids(groups[0].papers), ['early','middle','recent','unknown']);
 });
 
+test('evaluation timelines exclude unrelated roles and separate tasks on one dataset', () => {
+  const rows = [
+    ['alpha', 'v1', 'uses'], ['beta', 'v1', 'uses'], ['gamma', 'v1', 'uses'],
+    ['delta', 'v1', 'uses'], ['epsilon', 'v1', 'pretrains'], ['zeta', 'v1', 'uses'],
+    ['alpha', 'intent', 'studies'], ['beta', 'memory', 'studies'],
+  ];
+  const model = fixture({alpha:2020, beta:2021, gamma:2022, delta:2023, epsilon:2024, zeta:2025}, rows);
+  for (const [i, role] of ['evaluation','evaluation','training','validation','pretraining','unspecified'].entries()) {
+    model.links[i].dataset_role = role;
+  }
+  const {groups, ungrouped} = buildTimeline(model, new Set(model.papers.keys()), 'dataset');
+  assert.deepEqual(groups.map(g => ids(g.papers)).sort(), [['alpha'], ['beta']]);
+  assert.deepEqual(ids(ungrouped).sort(), ['delta','epsilon','gamma','zeta']);
+});
+
 test('paper filters remove out-of-scope groups and ungrouped papers', () => {
   const model = seed();
   const {groups, ungrouped} = buildTimeline(model, new Set(['CDPR']), 'dataset');

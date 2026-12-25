@@ -6,6 +6,7 @@ from typing import Literal
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 
+from claim_checks import preserves_edit, supported
 from evidence_grounding import explicit_numbers, normalized, quote_span
 from llm import all_specs, client_for
 from local_translation import readable
@@ -124,6 +125,7 @@ kind 仅可用 input、process、encoder、matrix、vector、attention、fusion�
 同一模块复用同一个编号。不同分支的独立模块即使同名也要分开，名称应能辨别所属分支。
 并行输入各自连接对应的处理模块，不要全连接。共用模块接收所有指定输入。保留残差、跳连和反馈方向。
 只画有依据的数据依赖，不新增算法、虚构连接或遗漏输出。不用箭头表示包含关系。
+若输入包含显式箭头链，严格保留链中的模块名称与每条边的方向。不要改写明确给出的标识符。
 按数据流和分支顺序排列节点。节点 2–32 个，标签不超过 50 字，阶段不超过 24 字。edges 不超过 64 条，
 起终点为从 1 开始的不同整数。自检每条边，特别是无上游的节点是否真为输入。不输出脚本或标记语言。"""
 GRAPH_KINDS = frozenset("input process encoder matrix vector attention fusion output".split())
@@ -178,16 +180,62 @@ def _edit(req, invoke, warnings):
         "代码、数字、单位和原有引用（包括 Markdown 的引用链接，逐字保留）。不得引入新观点、文献或扩大结论。",
         {"text": req.text}, structured=False,
     )
-    if (sorted(CITATION.findall(result)) != sorted(CITATION.findall(req.text))
+    if (CITATION.findall(result) != CITATION.findall(req.text)
             or result.count("#evidence-") != req.text.count("#evidence-")):
         raise HTTPException(502, "模型改变了原稿中的引用链接，已拦截该结果，请重试。")
     try:
         numeric_match = _numbers(result) == _numbers(req.text)
     except ArithmeticError:
         numeric_match = False
-    if not numeric_match:
-        warnings.append("生成稿与原稿的数值存在差异，请对照检查。")
+    if not numeric_match or not preserves_edit(req.text, result):
+        warnings.append("检测到数值、单位、方向或引用归属变化，已保留原文。请逐段检查后重试。")
+        return req.text
+    warnings.append("已检查数字、常用单位与引用顺序，术语和语义仍需对照原稿核实。")
     return result
+
+
+def _check_diagram(description, labels, edges, warnings):
+    """Check explicit dependencies independently of model output.
+
+    An entire arrow list is a complete specification. In mixed prose, only
+    check the edges whose two endpoints match distinct labels unambiguously.
+    """
+    arrow = r"(?:-+>|=>|→|⇒|⟶|<-+|<=|←|⇐|⟵)"
+    required = set()
+    complete = True
+    for segment in re.split(r"[\n;；，,。！？!?]+", description):
+        segment = segment.strip().rstrip(".")
+        if not segment:
+            continue
+        if ":" in segment or "：" in segment:
+            segment = re.split(r"[:：]", segment, 1)[1]
+            complete = False
+        parts = re.split(f"({arrow})", segment)
+        if len(parts) < 3:
+            complete = False
+            continue
+        for i in range(1, len(parts), 2):
+            start, end = normalized(parts[i-1]), normalized(parts[i+1])
+            if parts[i].startswith(("<", "←", "⇐", "⟵")):
+                start, end = end, start
+            if start and end:
+                required.add((start, end))
+    if not required:
+        warnings.append("示意图基于输入描述，未核对原论文。请确认上下游、并行分支与反馈方向。")
+        return edges
+    mapped = {s: i for i, s in enumerate(labels, 1) if labels.count(s) == 1}
+    known = {(mapped[a], mapped[b]) for a, b in required if a in mapped and b in mapped and a != b}
+    if complete:
+        expected_nodes = {node for pair in required for node in pair}
+        if set(mapped) != expected_nodes or len(known) != len(required):
+            raise HTTPException(502, "绘图结果与箭头链的模块名称不一致。请为每个模块指定唯一名称后重试。")
+        if known != set(edges):
+            warnings.append("模型生成的连线与箭头链不符，已按输入箭头校正。请检查示意图。")
+        return sorted(known)
+    if not known.issubset(edges):
+        raise HTTPException(502, "生成结果遗漏或改变了描述中明确指定的连接，请核对模块名称和箭头后重试。")
+    warnings.append(f"已匹配 {len(known)} 条明确的箭头连接。其余关系来自描述推断，请逐条核对。")
+    return edges
 
 
 def _graph(req, invoke, warnings):
@@ -230,6 +278,8 @@ def _graph(req, invoke, warnings):
     if labels != nodes:
         warnings.append("已过滤图中不支持的特殊字符，请核对标签。")
     edges = list(dict.fromkeys(map(tuple, edges)))
+    if not req.local:
+        edges = _check_diagram(description, labels, edges, warnings)
     structure = {
         "nodes": [{"id": f"N{i}", "label": label, **(attributes[i-1] if attributes else {})}
                   for i, label in enumerate(labels, 1)],
@@ -243,6 +293,8 @@ def _graph(req, invoke, warnings):
             warnings.append("输入或输出标记与连线方向不符，已按连线调整，请核对。")
         if not incoming and outgoing and item.get("kind") not in (None, "input"):
             warnings.append(f"「{item['label']}」没有上游输入，请核对是否需要补充连线。")
+        if not incoming and not outgoing:
+            warnings.append(f"「{item['label']}」未连接到其他模块，请检查是否遗漏依赖。")
     if req.diagram_format == "mermaid":
         lines = ["flowchart TD"]
         lines.extend(f'    N{i}["{label}"]' for i, label in enumerate(labels, 1))
@@ -301,6 +353,25 @@ def _read_span(excerpt):
     if not re.search(r"[A-Za-z]{19}", excerpt):
         return excerpt
     return readable(re.sub(r"(?<=[a-z])-\s+(?=[a-z])", "", excerpt))
+
+
+_OWN = re.compile(r"本(?:研究|工作|文|实验|方法|模型|系统|项目)|我们|我方|\b(?:we|our|ours|this study)\b", re.I)
+_OBSERVED = re.compile(r"达到|为\s*\d|获得|取得|实测|证实|验证了|结果表明|优于|提升|显著|降低了|"
+                       r"\b(?:achieved?|showed|obtained|outperform\w*|improved|measured|observed|demonstrated)\b", re.I)
+_UNMEASURED = re.compile(r"尚未|还未|未(?:做|进行|完成|实验|测量|验证)|待(?:测|验证|补充)|计划|预期|"
+                         r"\b(?:not yet|no experiments?|unmeasured|plan(?:ned)?|expected)\b", re.I)
+
+
+def _draft_supported(text, refs, spans, notes, topic):
+    # A citation may support a related-work result, never the author's own result.
+    cited = [spans[n]["excerpt"] for n in refs]
+    own_result = (_OWN.search(text) and (_OBSERVED.search(text) or re.search(r"\d+(?:\.\d+|%)", text)))
+    if own_result and (refs or not notes or _UNMEASURED.search(notes)
+                       or not (_OBSERVED.search(notes) or re.search(r"\d", notes))):
+        return False
+    if not refs and _UNMEASURED.search(notes) and _OBSERVED.search(text) and not _UNMEASURED.search(text):
+        return False
+    return supported(text, cited or [notes or topic], topic=topic)
 
 
 def _compose(req, invoke, search, warnings, sources):
@@ -368,7 +439,8 @@ def _compose(req, invoke, search, warnings, sources):
                 continue
             original = " ".join(spans[n]["excerpt"] for n in refs) if refs else topic + " " + notes
             try:
-                valid = _numbers(text) <= _numbers(original)
+                valid = (_numbers(text) <= _numbers(original)
+                         and _draft_supported(text, refs, spans, notes, topic))
             except ArithmeticError:
                 valid = False
             if not valid:
@@ -382,7 +454,7 @@ def _compose(req, invoke, search, warnings, sources):
                 line = f"**{label}**　{line}"
             paragraphs[section].append(line)
         if rejected:
-            warnings.append(f"{rejected} 段的引文、数值或格式未通过核验，已移除。")
+            warnings.append(f"{rejected} 段的实验归属、引文、数值、单位或格式未通过检查，已移除。")
         if not any(paragraphs.values()) or (spans and not sources):
             raise HTTPException(502, "未获得可核验的写作结果，请细化主题、重新选择论文或使用本地模板。")
         if req.mode == "outline" and any(not lines for lines in paragraphs.values()):
@@ -390,6 +462,8 @@ def _compose(req, invoke, search, warnings, sources):
         if not spans:
             warnings.append("未选择参考文献，生成内容为未核验的草稿，请在投稿前核实。")
 
+    if not req.local and sources:
+        warnings.append("引文已定位。文献结论与本研究素材需分别核实，投稿前请逐条查看原文。")
     missing = set(req.document_ids) - {s["id"] for s in sources}
     if missing:
         warnings.append(f"有 {len(missing)} 篇所选论文未获有效引用，未列入出处。")

@@ -224,7 +224,7 @@ class IngestStore:
 
     def status_snapshot(self, doc_id=None):
         sql = """
-            SELECT d.id, v.path, v.size, j.id, j.state, j.error
+            SELECT d.id, v.path, v.size, j.id, j.state, j.error, a.version_id
             FROM catalog_records d
             LEFT JOIN active_indexes a ON a.doc_id = d.id
             LEFT JOIN document_versions v ON v.doc_id = a.doc_id AND v.version_id = a.version_id

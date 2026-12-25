@@ -131,7 +131,7 @@ def _excel_value(cell, shared, formats, epoch):
     return value
 
 
-def _excel_rows(sheet, shared, formats, epoch):
+def _excel_rows(sheet, shared, formats, epoch, metadata):
     for row in sheet.iterfind("sheetData/row"):
         result = []
         for cell in row.iterfind("c"):
@@ -145,6 +145,12 @@ def _excel_rows(sheet, shared, formats, epoch):
                 for letter in address[1]:
                     col = col * 26 + ord(letter) - 64
             value = _excel_value(cell, shared, formats, epoch)
+            if cell.find("f") is not None:
+                # Excel stores the last calculated value separately from the
+                # formula. Its freshness cannot be established from the XML.
+                metadata["formula_count"] += 1
+                if value is None:
+                    metadata["missing_cache"] += 1
             if col > MAX_COLUMNS:
                 if value is None:
                     continue
@@ -190,7 +196,8 @@ def _workbook(data):
             if not path.startswith("xl/worksheets/") or path in seen:
                 _invalid("Excel 工作表引用异常。")
             seen.add(path)
-            yield sheet.attrib["name"][:120], _excel_rows(_xml(book, path), shared, formats, epoch)
+            metadata = {"formula_count": 0, "missing_cache": 0}
+            yield sheet.attrib["name"][:120], _excel_rows(_xml(book, path), shared, formats, epoch, metadata), metadata
 
 
 def _headers(values):
@@ -207,10 +214,17 @@ def _headers(values):
     return names
 
 
-def _tables(sheets):
+def _looks_numeric(value):
+    if isinstance(value, (int, float)):
+        return True
+    return isinstance(value, str) and bool(re.fullmatch(
+        r"[+−-]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?\s*[%％]?", value))
+
+
+def _tables(sheets, has_header=None):
     tables = []
     cells = chars = 0
-    for name, rows in sheets:
+    for name, rows, metadata in sheets:
         columns, data = [], []
         for row in rows:
             if not any(v is not None for v in row):
@@ -219,8 +233,10 @@ def _tables(sheets):
             if chars > MAX_CHARS:
                 _invalid("表格文本内容过多，请拆分后再试。")
             if not columns:
-                columns = _headers(row)
-                continue
+                with_header = has_header if has_header is not None else not any(map(_looks_numeric, row))
+                columns = _headers(row if with_header else [None] * len(row))
+                if with_header:
+                    continue
             if len(data) >= MAX_ROWS:
                 _invalid("每个工作表最多 5000 条数据。")
             if any(v is not None for v in row[len(columns):]):
@@ -233,14 +249,15 @@ def _tables(sheets):
             continue
         if len(tables) >= MAX_SHEETS:
             _invalid("最多导入 20 个非空工作表。")
-        tables.append({"name": name, "columns": columns, "rows": data})
+        tables.append({"name": name, "columns": columns, "rows": data,
+                       "has_header": with_header, "header_inferred": has_header is None, **metadata})
     if not tables:
         _invalid("没有可用数据。请将列名放在首行，并填写至少一条数据。公式请先在 Excel 中计算并保存。")
     return tables
 
 
 @router.post("/api/research/experiments/import")
-def import_experiments(file: UploadFile):
+def import_experiments(file: UploadFile, has_header: bool | None = None):
     filename = posixpath.basename((file.filename or "").replace("\\", "/"))
     name, _, extension = filename.rpartition(".")
     extension = extension.lower()
@@ -250,8 +267,8 @@ def import_experiments(file: UploadFile):
     if len(data) > MAX_FILE:
         raise HTTPException(413, "数据文件不能超过 5 MB，请拆分后再试。")
     try:
-        sheets = _workbook(data) if extension == "xlsx" else [(name[:120] or "数据", _csv_rows(data, extension))]
-        return {"sheets": _tables(sheets)}
+        sheets = _workbook(data) if extension == "xlsx" else [(name[:120] or "数据", _csv_rows(data, extension), {})]
+        return {"sheets": _tables(sheets, has_header)}
     except (BadZipFile, ZlibError, ET.ParseError, KeyError, LookupError, TypeError, ValueError,
             csv.Error, OverflowError, EOFError, NotImplementedError) as exc:
         raise HTTPException(422, "无法解析数据，请检查文件格式、编码或是否加密。建议另存为 UTF-8 CSV 或 .xlsx。") from exc

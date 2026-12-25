@@ -6,6 +6,8 @@ import {
   type Draft, type Note, type NoteSummary,
 } from '../services/research';
 import { EvidenceList, ExportButtons, ResearchText } from './ResearchText';
+import { activeCitations } from '../citationLinks';
+import { statusLabel } from '../services/provenance';
 import type { Source } from '../services/api';
 import './research.css';
 
@@ -18,6 +20,9 @@ export function NoteEditor({ draft, onClose, onSaved }: {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const existing = 'id' in draft ? draft : undefined;
+  const active = activeCitations(body, draft.sources, true);
+  const edited = !!draft.edited || draft.body !== body;
+  const generation = draft.generation ?? (draft.kind === 'manual' ? 'manual' : draft.kind === 'annotation' ? 'extract' : 'unknown');
 
   async function submit() {
     const list = Array.from(new Set(tags.split(/[,，、]/).map(t => t.trim()).filter(Boolean)));
@@ -27,7 +32,7 @@ export function NoteEditor({ draft, onClose, onSaved }: {
     setBusy(true);
     try {
       const saved = await saveNote({
-        title, body, kind: draft.kind, tags: list, sources: draft.sources,
+        title, body, kind: draft.kind, tags: list, sources: active.sources, generation, warnings: draft.warnings, edited,
       }, existing);
       onSaved(saved);
     } catch (err) {
@@ -38,7 +43,7 @@ export function NoteEditor({ draft, onClose, onSaved }: {
   return <Modal title={existing ? '编辑科研笔记' : '存入科研笔记'} open width={680} zIndex={10500}
     confirmLoading={busy} onCancel={() => !busy && onClose()} onOk={() => void submit()}
     okText="保存笔记" cancelText="取消" maskClosable={false}
-    okButtonProps={{ disabled: !title.trim() || !body.trim() || body.length > 100000 }}>
+    okButtonProps={{ disabled: !title.trim() || !body.trim() || body.length > 100000 || !!active.error }}>
     <div className="my-4 space-y-3">
       <Input aria-label="笔记标题" placeholder="标题" maxLength={200} value={title}
         onChange={event => setTitle(event.target.value)} />
@@ -47,8 +52,11 @@ export function NoteEditor({ draft, onClose, onSaved }: {
       <Input aria-label="笔记标签" placeholder="标签，用逗号分隔" value={tags}
         onChange={event => setTags(event.target.value)} />
       <p className="text-xs text-slate-500">{kindNames[draft.kind]} · 支持 Markdown
-        {draft.sources.length > 0 && ' · 将保存 ' + draft.sources.length + ' 个原文片段及其定位信息'}
+        {draft.sources.length > 0 && ' · 将保存 ' + active.sources.length + ' 个原文片段及其定位信息'}
       </p>
+      <p className="text-xs">{statusLabel({ generation, edited }, active.sources.some(s => s.citation_number))}</p>
+      {draft.warnings?.map((w, i) => <p key={i} className="rs-warning">{w}</p>)}
+      {active.error && <p role="alert" className="text-red-600">{active.error}</p>}
       {body.length > 100000 && <p role="alert">正文超过 10 万字，请分篇保存。</p>}
       {error && <p role="alert" className="text-red-600">{error}</p>}
     </div>
@@ -133,6 +141,8 @@ export default function ResearchNotes({ onPreview, onEdit, refresh, onWrite }: {
             </span>}
           </button>
           {expanded === note.id && (current?.id === note.id ? <div className="mt-4">
+            <p className="mb-2 text-xs">{statusLabel(current, current.verification === 'source_linked_review_required')}</p>
+            {current.warnings?.map((w, i) => <p key={i} className="rs-warning">{w}</p>)}
             <ResearchText body={current.body} sources={current.sources} onPreview={source => onPreview(source, current.sources)} />
             <EvidenceList sources={current.sources} onPreview={source => onPreview(source, current.sources)} />
             <div className="mt-4 flex flex-wrap gap-2">

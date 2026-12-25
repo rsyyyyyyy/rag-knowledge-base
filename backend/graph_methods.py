@@ -4,7 +4,10 @@ import re
 
 # A PDF text layer can concatenate the verb, name and following words. Look
 # ahead at capitals so a name starting inside such a run remains discoverable.
-_NAME = re.compile(r"(?<![A-Z0-9])(?=([A-Z][A-Za-z0-9]{0,32}(?:[-‐‑–_]\s*[A-Za-z0-9]{1,16}){0,3}))")
+_NAME = re.compile(r"(?<![A-Z0-9])(?=([A-Z][A-Za-z0-9]{0,42}"
+                   r"(?:(?:[-‐‑–_]\s*[A-Za-z0-9]{1,48})|(?:\.\d+[A-Za-z]*)){0,6}))")
+_VERSION_JOIN = re.compile(r"(?<=[a-z0-9])(?:forthe|forour|for[a-z]{2,8}ing|"
+                           r"is(?:used|utilized|employed)|and[A-Z]|totrain|toextract|toperform).*$", re.S)
 _TAIL = re.compile(r"(?<=[A-Z0-9]{2})(?:for|with|from|on|as|and|to|in|is|are|can|model|framework|enables?|"
                    r"improves?|achieves?|performs?|uses?|provides?)(?=[a-z]|$).*$")
 _PROPOSE = r"(?:(?:we|thispaper|thiswork|ourwork)(?:further|also)?(?:propose|introduce|present|design|develop)d?|(?:本文|本研究|我们)(?:提出|设计|开发|构建)了?)"
@@ -16,7 +19,7 @@ _LIST = re.compile(r"baselinesand|comparativebaselines|comparisonmethods[:：]|m
                    r"(?:baselines?|对比方法|基线模型|基线方法)(?:include|包括|包含|[:：])")
 _NOUN = r"(?:model|network|algorithm|framework|method|module|encoder|模型|网络|算法|框架|方法|模块|编码器)"
 _NON_METHOD = re.compile(r"(?i:.*(?:dataset|bench(?:mark)?|corpus)|(?:gpu|cpu|pdf|doi|url|api|"
-                         r"rq|eq|fig|table|sec|appendix|fps|rgb|nlp|ai|sota|state-of-the-art)\d*)")
+                         r"rq|eq|fig(?:ure)?|table|sec|appendix|fps|rgb|nlp|ai|sota|state-of-the-art)(?:\.?\d+)*)")
 _CHINESE = re.compile(r"(?:本文|我们|本研究)(?:提出|设计|开发|构建|使用|采用|引入|利用|选用)了?"
                       r"(?:一种|一个)?(?:新的|新型的?)?([\u4e00-\u9fff]{2,18}?(?:模型|网络|算法|框架|模块|编码器|机制|方法))")
 _ENGLISH = re.compile(r"(?:(?:[Ww]e|[Tt]his paper) (?:propose|introduce|develop|adopt|use|design) )"
@@ -89,12 +92,27 @@ def method_candidates(text, known, datasets, metrics):
     listed = baseline_list(re.sub(r"(?<=[a-z])-\s+(?=[a-z])|\s+", "", text).lower())
     for m in _NAME.finditer(text):
         raw = _TAIL.sub("", m[1])
+        if re.search(r"\d", raw):
+            raw = _VERSION_JOIN.sub("", raw)
+        # An upper bound on the regex is not a token boundary. Skip cut
+        # fragments and generic adjectives before a described component.
+        if raw == m[1] and re.match(r"[A-Za-z0-9_]|\.\d|[-‐‑–][A-Za-z0-9]", text[m.start()+len(raw):]):
+            continue
         name = re.sub(r"[-‐‑–]\s*", "-", re.sub(r"(?<=[a-z])-\s+(?=[a-z])", "", raw))
+        if re.search(r"-(?:[Gg]uided|[Bb]ased|[Aa]ssisted|[Dd]riven|[Aa]ware)(?:[A-Z]|approach|$)", name):
+            continue
+        # Camel-case descriptors often run into the following noun or are
+        # broken over a line. Do not classify the first half as a model.
+        if re.search(r"[a-z][A-Z]", name) and (re.search(r"[a-z](?:module|method|framework|encoder)[a-z]*$", name)
+                or re.match(r"\s*\n\s*[A-Z][a-zA-Z]{2,24}(?:module|method|framework|encoder)", text[m.start()+len(raw):])):
+            continue
         if (len(name) < 2 or len(name) > 32 or re.match(r"^(?:This|The|Our|We|Overviewof)[A-Z]", name)
                 or _NON_METHOD.fullmatch(name) or datasets.fullmatch(name) or metrics.fullmatch(name)):
             continue
         start, end = m.start(), m.start() + len(raw)
         right = text[end:end+50].strip().lower()
+        if len(name) == 2 and re.search(r"(?:as|are|为)(?:the)?(?:inputs?|outputs?|features?|输入|输出)", right):
+            continue
         if not re.search(r"[A-Z0-9-]", name[1:]) and not re.match(_NOUN + r"(?:\b|[\u4e00-\u9fff])", right):
             continue
         if re.match(r"^[)）]?\s*(?:dataset|benchmark|corpus|metric|数据集|基准集|语料库|评价指标)", right):
@@ -108,7 +126,8 @@ def method_candidates(text, known, datasets, metrics):
     # A lexical alias may be embedded inside a new compound such as Lite-BERT.
     # Keep the full identifier and never infer a second use from its substring.
     for m in known.finditer(text):
-        if not any(a <= m.start() and m.end() <= b for a, b in spans):
+        if not any(a <= m.start() and m.end() <= b for a, b in spans) and not re.match(
+                r"\.\d|[-‐‑–_][A-Za-z0-9]", text[m.end():]):
             spans[m.span()] = re.sub(r"-\s+", "-", m[0]).removesuffix("s")
     # Prefer the complete name over nested matches. An abbreviation declared
     # next to a long form also subsumes line-broken fragments of that name.

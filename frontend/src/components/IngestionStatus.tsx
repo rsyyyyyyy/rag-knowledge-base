@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { isIngestionPending } from '../services/ingestion';
 
 const labels: Record<string, string> = {
   queued: '等待入库',
@@ -8,10 +9,6 @@ const labels: Record<string, string> = {
   no_text_extracted: '未提取到文本',
   stored_only: '原文件已保存',
 };
-
-export function isIngestionPending(status?: string) {
-  return status === 'queued' || status === 'processing';
-}
 
 interface Props {
   metadata: { status?: string; searchable?: boolean; error_message?: string | null };

@@ -1,42 +1,54 @@
 import type { Document, Source } from '../services/api';
+import { anchor, activeCitations, citationProse } from '../citationLinks.ts';
+import { combineOrigins, statusLabel, type Provenance } from '../services/provenance.ts';
 import { manuscriptFigures } from './manuscriptFigures.ts';
 import { tikzPicture } from './architectureLayout.ts';
 
-export interface Manuscript {
+export interface Manuscript extends Provenance {
   body: string;
   sources: Source[];
 }
-const anchor = /\[(\d+)\]\(#evidence-(\d+)\)/g;
-const citeKey = (s: Source) => JSON.stringify([s.id, s.version_id ?? s.document_version_id, s.chunk_id, s.page_index, s.excerpt, s.rects]);
+const paperVersion = (s: Source) => s.version_id || s.document_version_id;
+const paperKey = (s: Source) => JSON.stringify([s.id, paperVersion(s), s.id === 'attachment' ? [s.filename, s.sourceUrl] : null]);
+const citeKey = (s: Source) => JSON.stringify([paperKey(s), s.chunk_id, s.page_index, s.excerpt, s.rects]);
 
 /** Never let a section's [1] silently point to the first paper in an older section. */
 function mergeCitations(existing: Manuscript, section: Manuscript): Manuscript {
-  const sources = [...existing.sources];
+  const part = citedText(section);
+  // A broken reference in the old text must not acquire a new target when a
+  // section is added. It can still be edited while inserting a figure.
+  const active = activeCitations(existing.body, existing.sources);
+  if (part.sources.length && active.error) throw new Error(active.error);
+  const sources = [...(active.error ? existing.sources : active.sources)];
   const remap = new Map<number, number>();
   let last = Math.max(0, ...sources.map(s => s.citation_number || 0));
   const byKey = new Map(sources.map(s => [citeKey(s), s.citation_number]));
-  for (const source of section.sources) {
+  for (const source of part.sources) {
     if (!source.citation_number) continue;
     const key = citeKey(source);
     let n = byKey.get(key);
     if (!n) {
+      if (last >= 999999) throw new Error('引用编号已超出范围，请检查原有引用。');
       n = ++last;
       sources.push({ ...source, citation_number: n });
       byKey.set(key, n);
     }
     remap.set(source.citation_number, n);
   }
-  const text = section.body.replace(anchor, (_, label, id) => {
+  const prose = citationProse(section.body);
+  const text = section.body.replace(anchor, (raw, label, id, offset) => {
+    if (prose[offset] !== '[') return raw;
     const n = remap.get(Number(id));
     if (!n || label !== id) throw new Error('新段落的引用缺少对应原文，请检查来源。');
     return '[' + n + '](#evidence-' + n + ')';
   });
-  return { body: text, sources };
+  const status = existing.body.trim() ? combineOrigins(existing, section) : section;
+  return { body: text, sources, warnings: status.warnings, edited: status.edited, generation: status.generation };
 }
 
-function checkSize({body, sources}: Manuscript) {
-  if (body.length > 100000 || sources.length > 100) throw new Error('单篇最多 10 万字、100 个引文片段，请分篇保存。');
-  return { body, sources };
+function checkSize(draft: Manuscript) {
+  if (draft.body.length > 100000 || draft.sources.length > 100) throw new Error('单篇最多 10 万字、100 个引文片段，请分篇保存。');
+  return draft;
 }
 
 export function appendSection(existing: Manuscript, section: Manuscript): Manuscript {
@@ -45,15 +57,10 @@ export function appendSection(existing: Manuscript, section: Manuscript): Manusc
   return checkSize({ ...merged, body });
 }
 
-export function citedText({ body, sources }: Manuscript): Manuscript {
-  const numbers = new Set<number>();
-  const available = new Set(sources.map(s => s.citation_number));
-  for (const [,label, id] of body.matchAll(anchor)) {
-    if (label !== id || !available.has(Number(id))) throw new Error('引用 ' + label + ' 无法对应原文，请修正或删除该链接。');
-    numbers.add(Number(id));
-  }
-  if (body.replace(anchor, '').includes('#evidence-')) throw new Error('引用链接不完整，请检查 #evidence- 附近的内容。');
-  return { body, sources: sources.filter(s => numbers.has(s.citation_number || 0)) };
+export function citedText(draft: Manuscript): Manuscript {
+  const { error, sources } = activeCitations(draft.body, draft.sources);
+  if (error) throw new Error(error);
+  return { ...draft, sources };
 }
 
 const headings = {
@@ -140,18 +147,25 @@ export function replaceSection(existing: Manuscript, section: Manuscript) {
 
 export function bibliography(docs: Document[], sources: Source[]) {
   const entries = new Map(docs.map(d => [d.id, d.metadata]));
-  const papers = [...new Map(sources.map(s => [s.id, s])).values()];
+  const papers = [...new Map(sources.map(s => [paperKey(s), s])).values()];
   return papers.map((s, i) => {
-    const m = entries.get(s.id);
+    const metadata = entries.get(s.id);
+    const version = paperVersion(s);
+    const multi = papers.some(p => p.id === s.id && paperKey(s) !== paperKey(p));
+    // Old clients may not have reported an active version. Never reuse today's
+    // metadata across different versions of the same document.
+    const m = metadata && ('version_id' in metadata ? metadata.version_id === version : !multi)
+      ? metadata : undefined;
     const title = String(m?.title || s.filename);
     const authors = Array.isArray(m?.authors) && m.authors.length ? m.authors.map(String)
       : String(m?.author || '').split(/[、;；]/).map(x => x.trim()).filter(Boolean);
     const year = /^\d{4}$/.test(String(m?.year)) ? String(m?.year) : '';
     const venue = String(m?.venue || '');
     const doi = String(m?.doi || '').replace(/^https?:\/\/(?:dx\.)?doi\.org\//i, '');
-    const ref = [authors.join(', '), title, venue, year, doi ? 'DOI: ' + doi : ''].filter(Boolean).join('. ');
-    const markers = sources.filter(source => source.id === s.id).map(source => source.citation_number).join(', ');
-    return { markers, id: s.id, key: 'ref' + (i + 1), ref, title, authors, year, venue, doi,
+    const note = (multi || !m) && version ? '版本 ' + version.slice(0, 12) : '';
+    const ref = [authors.join(', '), title, venue, year, doi ? 'DOI: ' + doi : '', note].filter(Boolean).join('. ');
+    const markers = sources.filter(source => paperKey(source) === paperKey(s)).map(source => source.citation_number).join(', ');
+    return { markers, id: s.id, identity: paperKey(s), key: 'ref' + (i + 1), ref, title, authors, year, venue, doi, note,
       incomplete: !m?.title || !authors.length || !year };
   });
 }
@@ -164,9 +178,11 @@ function tex(text: string) {
   return text.replace(/[\\{}#$%&_^~]/g, c => escapes[c] || '\\' + c);
 }
 
-export function bibtex(entries: Entries) {
-  return entries.map(p => {
-    const fields = { title: p.title, author: p.authors.join(' and '), year: p.year, howpublished: p.venue, doi: p.doi };
+export function bibtex(entries: Entries, status?: Provenance) {
+  const notices = status ? [statusLabel(status, !!entries.length), ...(status.warnings || [])]
+    .map(w => '% ' + w.replace(/\s+/g, ' ') + '\n').join('') : '';
+  return notices + entries.map(p => {
+    const fields = { title: p.title, author: p.authors.join(' and '), year: p.year, howpublished: p.venue, doi: p.doi, note: p.note };
     return '@misc{' + p.key + ',\n' + Object.entries(fields).filter(([, value]) => value)
       .map(([k,v]) => '  ' + k + ' = {' + tex(v.replace(/\s+/g, ' ')) + '}').join(',\n') + '\n}';
   }).join('\n\n') + '\n';
@@ -180,14 +196,14 @@ export function withReferences(body: string, entries: Entries) {
 /** Self-contained XeLaTeX; treat model text and pasted code as data, never raw TeX. */
 export function latex(title: string, draft: Manuscript, entries: Entries) {
   const links = new Map(draft.sources.map(s => [s.citation_number, s]));
-  const keys = new Map(entries.map(p => [p.id, p.key]));
+  const keys = new Map(entries.map(p => [p.identity, p.key]));
   function prose(text: string) {
     let result = '', cursor = 0;
-    for (const match of text.matchAll(anchor)) {
+    for (const match of citationProse(text).matchAll(anchor)) {
       const s = links.get(Number(match[2]));
-      if (!s || !keys.has(s.id)) continue;
+      if (!s || !keys.has(paperKey(s))) continue;
       result += tex(text.slice(cursor, match.index)) + '\\cite' +
-        (s.page_index == null ? '' : '[p.~' + (s.page_index + 1) + ']') + '{' + keys.get(s.id) + '}';
+        (s.page_index == null ? '' : '[p.~' + (s.page_index + 1) + ']') + '{' + keys.get(paperKey(s)) + '}';
       cursor = match.index + match[0].length;
     }
     return result + tex(text.slice(cursor));
@@ -197,6 +213,9 @@ export function latex(title: string, draft: Manuscript, entries: Entries) {
     ...(figures.size ? ['\\usepackage{tikz,graphicx}'] : []),
     '\\usepackage{tabularx}', '\\setlength{\\emergencystretch}{3em}', '\\title{' + tex(title) + '}',
     '\\author{}', '\\date{}', '\\begin{document}', '\\maketitle'];
+  for (const notice of [statusLabel(draft, !!entries.length), ...(draft.warnings || [])]) {
+    output.push('\\noindent ' + tex(notice) + '\\par');
+  }
   let code = false, table = 0;
   function finishTable() {
     if (table) output.push('\\end{tabularx}\\par');

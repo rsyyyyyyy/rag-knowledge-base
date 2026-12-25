@@ -13,8 +13,8 @@ type DetailProps = {
 };
 
 const origins: Record<string, string> = {
-  explicit: '原文提问', objective: '原文研究目标', challenge: '原文所述难点',
-  local: '原文归纳', insight: 'AI 提炼', profile: '文献卡片',
+  explicit: '原文提问 · 中文转述', objective: '研究目标归纳 · 待核实', challenge: '难点归纳 · 待核实',
+  local: '规则归纳 · 待核实', insight: 'AI 提炼 · 待核实', profile: '文献卡片 · 待核实',
 };
 
 const methodRoles = [['proposed', '本文提出'], ['uses', '本文采用'], ['compares', '对比基线'], ['mentions', '仅提及']] as const;
@@ -24,6 +24,7 @@ function ProblemText({ link, tools }: {link: Link; tools?: Props}) {
   return <div className="kg-note kg-question">
     <strong>研究问题</strong> · {origins[link.question_origin ?? ''] ?? '原文依据'}
     <p>{link.question}</p>
+    {source?.page_check === 'review_layout' && <small>本页未连续匹配该段文字，请核对跨行或分栏。</small>}
     {tools && source && <button className="kg-text" onClick={() => tools.onPreview(source)}>
       核对原句{source.page_index != null && ' · 第 ' + (source.page_index + 1) + ' 页'} ↗
     </button>}
@@ -34,6 +35,10 @@ function SourceButton({ source, tools }: { source: Source; tools: Props }) {
   return <button type="button" className="kg-source" onClick={() => tools.onPreview(source)}>
     <span>{source.filename} · {source.page_index == null ? '核对原文' : '第 ' + (source.page_index + 1) + ' 页'} ↗</span>
     <q>{source.excerpt}</q>
+    <small>{source.page_check === 'review_layout' ? '本页未连续匹配该段文字，请核对跨行或分栏'
+      : source.page_check === 'unavailable' ? '尚未核对 PDF 文本层，请查看原页'
+      : source.page_check === 'continuous' ? '本页文字匹配，关系仍需核实'
+      : source.rects?.length ? '按片段定位，请核对原文' : '缺少精确坐标，请核对原文'}</small>
   </button>;
 }
 
@@ -43,7 +48,7 @@ function PaperNotes({ paper, data, tools, problems }: { paper: Paper; data: Netw
     if (!paper.version_id) return;
     const controller = new AbortController();
     void getDocumentProfile(paper.id, paper.version_id, controller.signal).then(result => {
-      if (!controller.signal.aborted) setArtifact(result.artifact);
+      if (!controller.signal.aborted && result.artifact?.version_id === paper.version_id) setArtifact(result.artifact);
     }).catch(() => { /* An unavailable profile does not prevent local exploration. */ });
     return () => controller.abort();
   }, [paper.id, paper.version_id]);
@@ -59,7 +64,7 @@ function PaperNotes({ paper, data, tools, problems }: { paper: Paper; data: Netw
       const note = facet && artifact?.notes.find(n => n.id === artifact.fields[facet]?.[0]);
       if (!cached && !note) return null;
       const source = cached?.proof ?? note?.evidence[0];
-      return <div className="kg-note" key={id}><strong>{label}</strong> · {cached ? 'AI 提炼' : '文献卡片'}
+      return <div className="kg-note" key={id}><strong>{label}</strong> · {cached ? 'AI 提炼' : '文献卡片'} · 待核实
         <p>{cached?.text ?? note?.text}</p>
         {source && <button className="kg-text" onClick={() => tools.onPreview(source)}>核对原句{source.page_index != null && ' · 第 ' + (source.page_index + 1) + ' 页'} ↗</button>}
       </div>;
@@ -73,6 +78,8 @@ function Relation({ edge, model, tools, inspect }: {edge: Link; model: Model; to
   const alternatives = model.papers.has(edge.target)
     ? model.pairs.filter(e => e.id !== edge.id && samePair(e, edge)) : [];
   const cautions: Record<string, string> = {
+    pretrains: '用于预训练或预训练组件，不能据此判断本文的评测基准。',
+    auxiliary: '用于辅助计算或阈值判定，不能直接作为论文主任务的成绩。',
     mentions: '原文出现此名称，尚不足以确认实际使用。',
     shared: '两篇正文都提及了这些名称。下方原句核对首个术语，不能据此判断引用或实际使用。',
     common: '两篇均有使用同一数据集的依据。比较数值前，请核对任务、数据划分和指标定义。',
@@ -149,7 +156,7 @@ export default function GraphDetails({ model, data, id, tools, inspect, focus, a
   if (edge) return <Relation edge={edge} model={model} tools={tools} inspect={inspect} />;
   if (!node) {
     const hubs = model.nodes.filter(n => ['topic','dataset'].includes(n.kind)).map(n => ({
-      n, total: (model.adjacent.get(n.id) ?? []).filter(e => scope.has(e.source) && e.kind !== 'mentions').length,
+      n, total: (model.adjacent.get(n.id) ?? []).filter(e => scope.has(e.source) && ['studies', 'uses'].includes(e.kind)).length,
     })).filter(item => item.total > 1).sort((a, b) => b.total - a.total);
     return <>
       <h3>研究概览</h3>
@@ -168,7 +175,7 @@ export default function GraphDetails({ model, data, id, tools, inspect, focus, a
             <button onClick={() => inspect(p.id)} title={p.title}>{paperName(p)}</button><span>{p.year ?? '年份未知'}</span>
           </div>
           {problem ? <button className="kg-question-link" title="查看问题与原文依据" onClick={() => inspect(problem.id)}>
-            {problem.question} <span>›</span>
+            <small>{origins[problem.question_origin ?? ''] ?? '待核实'}</small><br />{problem.question} <span>›</span>
           </button> : <span className="kg-muted">研究问题待核实</span>}
         </div>;
       })}
@@ -182,6 +189,8 @@ export default function GraphDetails({ model, data, id, tools, inspect, focus, a
       <p>{paper.title}</p>
       <p className="kg-muted">{[paper.year, ...adjacent.filter(e => e.kind === 'authored')
         .map(e => model.index.get(e.target)?.label)].filter(Boolean).join(' · ')}</p>
+      {adjacent.filter(e => e.metadata_name).map(e =>
+        <button className="kg-text" key={e.id} onClick={() => inspect(e.id)}>{e.detail} ↗</button>)}
       <div className="kg-actions">
         <Button type="primary" size="small" onClick={() => tools.onOpen(paper.id)}>阅读原文</Button>
         <Button size="small" onClick={() => tools.onSelect(id)}>{tools.selectedIds.includes(id) ? '取消选择' : '加入对比'}</Button>
@@ -203,7 +212,7 @@ export default function GraphDetails({ model, data, id, tools, inspect, focus, a
           </section>;
         })}
       </>}
-      <PaperNotes key={id} paper={paper} data={data} tools={tools} problems={problems} />
+      <PaperNotes key={JSON.stringify([id, paper.version_id])} paper={paper} data={data} tools={tools} problems={problems} />
     </> : <>
       {node.kind === 'author' ? <AuthorProfile model={model} links={related} inspect={inspect} /> :
       problems.length ? problems.map(link => <div key={link.id}>
@@ -215,10 +224,12 @@ export default function GraphDetails({ model, data, id, tools, inspect, focus, a
         {papers.length >= 2 && <Button size="small" type="primary" onClick={() => tools.onAnalyze('compare', papers, node.label)}>对比 {papers.length} 篇</Button>}
         <Button size="small" onClick={() => tools.onAnalyze('review', papers, node.label)}>生成综述</Button>
       </div>}
-      {node.kind === 'dataset' && related.some(e => model.adjacent.get(e.source)?.some(m => m.kind === 'measures')) &&
+      {node.kind === 'dataset' && related.some(e => e.kind === 'uses' && (!e.dataset_role || e.dataset_role === 'evaluation') &&
+        model.adjacent.get(e.source)?.some(m => m.kind === 'measures')) &&
         <details className="kg-note"><summary>查看相关论文的评价指标</summary>
           <p className="kg-muted">下列是论文级指标，具体实验设置与数值请核对结果表。</p>
-          {related.map(e => <div key={e.id}>{model.index.get(e.source)?.label} · {(model.adjacent.get(e.source) ?? [])
+          {related.filter(e => e.kind === 'uses' && (!e.dataset_role || e.dataset_role === 'evaluation'))
+            .map(e => <div key={e.id}>{model.index.get(e.source)?.label} · {(model.adjacent.get(e.source) ?? [])
             .filter(m => m.kind === 'measures').map(m => <button className="kg-text mr-2" key={m.id} onClick={() => inspect(m.id)}>{model.index.get(m.target)?.label}</button>)}
             {e.proof && <SourceButton source={e.proof} tools={tools} />}</div>)}
         </details>}

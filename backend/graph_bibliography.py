@@ -79,6 +79,14 @@ def _matches(left, right):
         a, b = titles_a[key][0], titles_b[key][0]
         if (a["identifier"] and b["identifier"]) or a["identifier"] in ids_b or b["identifier"] in ids_a:
             continue  # IDs conflict or an ID match takes priority over a title alias.
+        family = a.get("family")
+        if family and b.get("family") and family != b["family"]:
+            continue
+        if family and b.get("authors"):
+            byline = re.findall(r"[^\W\d_]+", b["authors"][0].casefold())
+            if (len(byline) >= 2 and all(w.isascii() for w in byline)
+                    and family.isascii() and family not in byline):
+                continue
         if a["year"] and b["year"]:
             if a["year"] != b["year"]:
                 continue
@@ -95,19 +103,45 @@ def _evidence(a, b, method):
     return {"title": title or doi, "doi": doi, "method": method, "proof": a["proof"]}
 
 
-def _links(papers, indexes):
-    # The selected papers are the entire universe of citing witnesses.
+def _direct(papers, indexes):
     targets = _index(papers)
-    citations = defaultdict(dict)
     for paper in papers:
         source = paper["id"]
+        seen = {source}
         for entry, target, method in _matches(indexes[source], targets):
             dest = target["id"]
-            if source == dest or dest in citations[source]:
+            if dest in seen:
                 continue
+            seen.add(dest)
             proof = _evidence(entry, target, method)
-            citations[source][dest] = proof["proof"]
             yield {"source": source, "target": dest, "kind": "citation", "evidence": [proof]}
+
+
+def direct_citations(db, papers, versions, directory, titled):
+    """Discovery and bibliography use identical match rules, including ambiguity checks."""
+    if len(papers) < 2:
+        return
+    selected, indexes = [], {}
+    for raw in papers:
+        doc = raw["id"]
+        version, generation = versions[doc]
+        paper = _record({**raw, "version_id": version})
+        if doc not in titled:
+            paper["key"] = ""
+        selected.append(paper)
+        indexes[doc] = _index(_distinct(_references(db, paper, generation, directory), paper))
+    for link in _direct(selected, indexes):
+        entry = link["evidence"][0]
+        yield {"from": link["source"], "to": link["target"], "kind": "citation",
+               "details": [entry["method"]], "proof": entry["proof"]}
+
+
+def _links(papers, indexes):
+    # The selected papers are the entire universe of citing witnesses.
+    citations = defaultdict(dict)
+    for edge in _direct(papers, indexes):
+        citations[edge["source"]][edge["target"]] = edge["evidence"][0]["proof"]
+        yield edge
 
     for a, b in combinations(papers, 2):
         if a["identifier"] and a["identifier"] == b["identifier"]:
@@ -148,7 +182,7 @@ def bibliography(catalog, document_ids: list[str]):
             if not metadata.get("title"):
                 paper["key"] = ""  # A renamed file is not a bibliographic identifier.
             papers.append(paper)
-            entries = _distinct(_references(db, paper, generation), paper)
+            entries = _distinct(_references(db, paper, generation, getattr(catalog, "directory", None)), paper)
             indexes[doc_id] = _index(entries)
             summary.append({"id": doc_id, "version_id": version, "reference_count": len(entries)})
     return {"papers": summary, "links": list(_links(papers, indexes))}

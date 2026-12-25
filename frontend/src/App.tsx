@@ -12,7 +12,8 @@ import type { OnlinePaperAttachment } from './components/onlinePaperFlow';
 import ReferenceSources, { ReferencePanel, type ReferenceFile } from './components/ReferenceSources';
 import { chatStream, listChatThreads, createChatThread, getChatThread, renameChatThread, deleteChatThread, parseFileOnly, getDocumentFileUrl, getDocumentView, getDocumentOutline, getDocumentAnnotations, createDocumentAnnotation, deleteDocumentAnnotation, getDocuments, uploadDocument, reindexDocument, replaceDocument, getFolders, createFolder, renameFolder, deleteFolder, batchOperateDocuments, searchDocuments, updateDocumentAccess, toggleDocumentFavorite, enrichDocumentMetadata, updateDocumentMetadata } from './services/api';
 import DocumentSummaryPanel, { type SummaryControls } from './components/DocumentSummaryPanel';
-import IngestionStatus, { isIngestionPending } from './components/IngestionStatus';
+import IngestionStatus from './components/IngestionStatus';
+import { isIngestionPending } from './services/ingestion';
 import SectionReader from './components/SectionReader';
 import PaperProfile from './components/PaperProfile';
 import PaperDiscovery from './components/PaperDiscovery';
@@ -332,6 +333,11 @@ function App() {
 
   // 加载文件夹列表
   useEffect(() => {
+    const selectDefault = async (id: string) => {
+      setSelectedFolder(id);
+      setCurrentFolderPath(['默认文件夹']);
+      setDocuments(await searchDocuments('', id));
+    };
     const loadFolders = async () => {
       try {
         const folderList = await getFolders();
@@ -347,13 +353,13 @@ function App() {
             const updatedFolderList = await getFolders();
             setFolders(updatedFolderList);
             // 设置默认文件夹为活动目录
-            handleFolderSelect(createResult.folder.id);
+            await selectDefault(createResult.folder.id);
           } catch (error) {
             console.error('Error creating default folder:', error);
           }
         } else {
           // 设置默认文件夹为活动目录
-          handleFolderSelect(defaultFolder.id);
+          await selectDefault(defaultFolder.id);
         }
       } catch (error) {
         console.error('Error loading folders:', error);
@@ -713,13 +719,13 @@ function App() {
   };
 
   // 打开复制文件模态框
-  const handleCopyDocuments = () => {
+  const handleCopyDocuments = useCallback(() => {
     if (selectedDocuments.length === 0) {
       message.warning('请先选择文件');
       return;
     }
     setIsCopyModalOpen(true);
-  };
+  }, [selectedDocuments.length]);
 
   // 执行文件移动
   const handleMoveDocumentsSubmit = async () => {
@@ -739,7 +745,7 @@ function App() {
   // 执行文件复制
   const handleCopyDocumentsSubmit = async () => {
     try {
-      await batchOperateDocuments('copy' as any, selectedDocuments, targetFolderId);
+      await batchOperateDocuments('copy', selectedDocuments, targetFolderId);
       // 重新加载文档列表，保持当前的搜索和筛选状态
       await handleSearch();
       setSelectedDocuments([]);
@@ -1026,9 +1032,9 @@ function App() {
 
 
   // 切换视图模式
-  const toggleViewMode = () => {
-    setIsGridView(!isGridView);
-  };
+  const toggleViewMode = useCallback(() => {
+    setIsGridView(current => !current);
+  }, []);
 
   // 防止TS严格模式下出现未使用变量/函数的编译错误
   useEffect(() => {
@@ -1746,7 +1752,6 @@ function App() {
                               ) : (
                                 <ReactMarkdown remarkPlugins={[remarkGfm, [remarkCitationLinks,
                                   new Set(message.sources?.flatMap(source => source.citation_number === undefined ? [] : [source.citation_number])),
-                                  message.complete === false,
                                 ]]} components={{
                                   a: ({ href, children }) => {
                                     const number = citationNumberFromHref(href);
@@ -1791,7 +1796,7 @@ function App() {
                         {message.role === 'assistant' && message.complete && message.sources && presentAnswer(message.content) && (
                           <button type="button" className="flex items-center gap-1 text-xs text-brand-600 hover:underline dark:text-brand-300"
                             onClick={() => setNoteDraft({ title: messages[index - 1]?.content.split('\n')[0] || '问答摘录',
-                              body: presentAnswer(message.content), kind: 'answer', sources: message.sources ?? [] })}>
+                              body: message.content, kind: 'answer', sources: message.sources ?? [] })}>
                             <Icon icon="solar:notebook-linear" /> 存入笔记
                           </button>
                         )}
@@ -2870,9 +2875,9 @@ function App() {
                   <React.Suspense fallback={<p role="status">正在加载图表解读…</p>}>
                     <VisualReading key={selectedDocument.id + activePdfVersionId}
                       documentId={selectedDocument.id} versionId={activePdfVersionId}
-                      onPreview={selectSectionPassage} onSaveNote={(body, sources) => setNoteDraft({
+                      onPreview={selectSectionPassage} onSaveNote={(body, sources, status) => setNoteDraft({
                         kind: 'visual', title: '图表解读 · ' + selectedDocument.metadata.filename,
-                        body, sources,
+                        body, sources, ...status,
                       })} />
                   </React.Suspense>
                 ) : viewerPanel === 'profile' && activePdfVersionId ? (

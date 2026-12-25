@@ -10,6 +10,7 @@ from fastapi import APIRouter
 from pydantic import BaseModel, Field, field_validator
 
 from evidence_grounding import explicit_numbers
+from claim_checks import supported
 from model_completion import complete, generation_error
 from research_discovery import DiscoveryRequest, MAX_PAPERS, discover
 
@@ -96,10 +97,19 @@ def _facts(graph):
         subject = entities[b]["label"]
         if link["kind"] == "addresses" and link.get("question"):
             subject = link["question"]
+            origin = {"local": "规则归纳，待核实", "explicit": "原文提问，中文转述",
+                      "objective": "研究目标归纳，待核实", "challenge": "难点归纳，待核实",
+                      "insight": "AI 提炼，待核实", "profile": "文献卡片，待核实"}.get(link.get("question_origin"))
+            if origin:
+                subject = f"（{origin}）{subject}"
             linked_questions.add(a)
+        if link.get("metadata_name"):
+            subject += f"（元数据记为 {link['metadata_name']}，请核对）"
         yield dict(id=link["id"], a=a, b=b, kind=link["kind"], category=category,
+                   dataset_role=link.get("dataset_role"),
                    author_roles=link.get("author_roles", []),
-                   text=f'{papers[a]} · {link["label"]} · {subject}', sources=[proof] if proof else [])
+                   text=f'{papers[a]} · {link["label"]} · {subject}',
+                   sources=(link.get("examples") or [proof]) if proof else [])
     # Cached extraction describes one paper. Do not invent an edge for a note.
     for paper, notes in graph.get("insights", {}).items():
         if paper not in papers:
@@ -130,6 +140,34 @@ def _facts(graph):
         yield dict(id=edge["id"], a=a, b=b, kind=kind, category="pair", text=description, sources=sources)
 
 
+def _citation_facts(q, facts, docs):
+    """Use the citing paper as the source regardless of the query direction."""
+    if not docs and (re.search(r"《[^》]+》|[A-Z][A-Z0-9_-]{2,}", q) or
+                     re.search(r"[\u3400-\u9fff]", q) and re.search(r"[A-Za-z]{2,}", q)):
+        return []
+    citations = [f for f in facts if f["kind"] == "citation" and f["category"] == "pair"]
+    shared = re.search(r"共同(?:参考|引用|被引)|共(?:同)?被引|都(?:参考|引用)|"
+                       r"shared references?|co[- ]?cit(?:ed|ation)", q, re.I)
+    if shared:
+        # A shared reference requires two citing papers. Co-citation needs
+        # one third-party witness citing each selected paper.
+        owner, target = ("b", "a") if re.search(r"被引|co[- ]?cit", q, re.I) else ("a", "b")
+        groups = defaultdict(list)
+        for fact in citations:
+            if len(docs) < 2 or fact[owner] in docs:
+                groups[fact[target]].append(fact)
+        return [f for group in groups.values()
+                if len({v[owner] for v in group}) >= 2 and docs <= {v[owner] for v in group}
+                for f in group]
+    incoming = re.search(
+        r"被引|施引|后续引用|谁(?:引用|参考)|(?:哪些|什么|哪几篇|后续)(?:论文|文章|工作|研究|文献)"
+        r"(?:曾|有)?(?:引用|参考(?!文献))|被.{0,12}(?:引用|参考)|"
+        r"cited by|(?:who|which (?:works|papers|articles)) (?:have )?(?:cite|reference)|citing|citations?", q, re.I)
+    if len(docs) == 1:
+        return [f for f in citations if f["b" if incoming else "a"] in docs]
+    return [f for f in citations if not docs or {f["a"], f["b"]} <= docs]
+
+
 def _select(graph, request):
     q = request.question
     papers = {p["id"] for p in graph["papers"]}
@@ -150,7 +188,16 @@ def _select(graph, request):
     subjects = named & entities.keys()
     roles = _author_roles(q)
     categories = {"author"} if roles else {kind for kind, regex in KINDS.items() if re.search(regex, q, re.I)}
-    citations = re.search(r"引用|被引|参考文献|cite", q, re.I)
+    # A paper is often named exactly like its contribution or dataset. When
+    # the user asks about that paper, don't filter away its other evidence.
+    if docs and (roles or not re.search(r"哪些(?:论文|文章|工作)|哪些研究使用", q)):
+        paper_aliases = {re.sub(r"\s+", "", label).casefold() for key, label in names if key in docs}
+        subjects = {key for key in subjects if re.sub(r"\s+", "", entities[key]["label"]).casefold()
+                    not in paper_aliases}
+    elif subjects and re.search(r"哪些(?:论文|文章|工作)(?:使用|采用|提及|用到|提到)", q):
+        docs = set()
+    citations = re.search(r"引用|被引|参考(?:文献|过|了|的|谁|哪些|哪几)|追溯参考|共同参考|施引|"
+                          r"cite|citing|citations?|references?", q, re.I)
     # “共同第一作者” is a role on one byline, not a requirement to appear in multiple papers.
     shared = not roles and re.search(r"共同|相同|同一|共享|共用|共有|哪些论文可以对比", q)
     mentions = re.search(r"提及|提到|涉及|出现|mention", q, re.I)
@@ -162,9 +209,7 @@ def _select(graph, request):
              (not docs or (f["a"] in docs and f["b"] in docs if len(docs) > 1 else
                            f["a"] in docs or f["b"] in docs))]
     if citations:
-        incoming = re.search(r"被引|谁引用|哪些论文引用|哪些文章引用", q)
-        return [f for f in pairs if f["kind"] == "citation" and
-                (len(docs) != 1 or f["b" if incoming else "a"] in docs)]
+        return _citation_facts(q, facts, docs)
 
     relation_query = not roles and not subjects and re.search(r"关系|关联|联系|共同点|共性|related|relationship", q, re.I)
     if relation_query:
@@ -191,6 +236,13 @@ def _select(graph, request):
         links = [f for f in links if f["kind"] != "authored" or roles.intersection(f["author_roles"])]
     if not mentions:
         links = [f for f in links if f["kind"] != "mentions"]
+    if re.search(r"预训练|pre-?train", q, re.I):
+        links = [f for f in links if f["category"] != "dataset" or f["kind"] == "pretrains"]
+    elif re.search(r"基准|评测|测试|benchmark|evaluat|test(ed|ing)?\b", q, re.I):
+        links = [f for f in links if f["category"] != "dataset" or
+                 f["kind"] == "uses" and f.get("dataset_role") in (None, "evaluation")]
+    elif shared and not mentions:
+        links = [f for f in links if f["kind"] != "pretrains"]
     if use and not baseline:
         links = [f for f in links if f["kind"] != "compares"]
     if baseline:
@@ -277,7 +329,8 @@ def _ai_statements(question, facts, client_factory, get_model):
             raise ValueError("missing items")
         cited = [facts[i-1] for i in ids]
         material = "\n".join(f["text"] + " ".join(s["excerpt"] for s in f["sources"]) for f in cited)
-        if not explicit_numbers(text).issubset(explicit_numbers(material)):
+        if (not explicit_numbers(text).issubset(explicit_numbers(material))
+                or not supported(text, [s["excerpt"] for f in cited for s in f["sources"]])):
             raise ValueError("missing items")
         if all(f["kind"] in ("mentions", "shared") for f in cited) and re.search(r"使用|采用|训练|实验验证", text):
             raise ValueError("missing items")
@@ -294,12 +347,14 @@ def create_graph_qa_router(catalog, client_factory, get_model):
         graph = discover(catalog, DiscoveryRequest(document_ids=request.document_ids))
         selected = _select(graph, request)
         warning = None
-        if request.ai:
+        if request.ai and selected and all(f["kind"] == "citation" for f in selected):
+            warning = "按当前范围内的参考文献直接列出引用方向，未调用模型。"
+        elif request.ai:
             grounded = [f for f in selected if f["sources"]][:20]
             if grounded:
                 try:
                     claims = _ai_statements(request.question, grounded, client_factory, get_model)
-                    result = _render(claims, "ai")
+                    result = _render(claims, "ai", "AI 归纳的关系待核实，请对照原句与引用方向。")
                     if re.search(r"性能|排名|最好|最优|谁更|哪个更|精度|提升", request.question):
                         result["answer"] += "\n" + RANKING
                     return result

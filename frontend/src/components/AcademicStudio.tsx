@@ -4,6 +4,8 @@ import { Icon } from '@iconify/react';
 import type { Document, Source } from '../services/api';
 import { writeSection, type WritingMode, type WritingResult } from '../services/academic';
 import { exportResearch, type Draft, type Note } from '../services/research';
+import { provenance, statusLabel } from '../services/provenance';
+import { activeCitations } from '../citationLinks';
 import type { useResearchModels } from './useResearchModels';
 import { ModelSettingsDialog } from './ResearchModelSettings';
 import { EvidenceList, ResearchText } from './ResearchText';
@@ -48,7 +50,7 @@ type Props = {
   onClosePreview: () => void;
 };
 type PaperDraft = Manuscript & { title: string; outline?: string; previewFirst?: boolean };
-const empty: PaperDraft = { title: '', body: '', sources: [] };
+const empty: PaperDraft = { title: '', body: '', sources: [], generation: 'manual' };
 const taskItems = Object.entries(modes).filter(([key]) => key !== 'diagram');
 const tasks = { paper: '论文写作', experiment: '实验可视化', diagram: '架构图' } as const;
 type Page = keyof typeof tasks;
@@ -78,7 +80,6 @@ export default function AcademicStudio({ docs, selected, onSelect, topic, onTopi
   const [pending, setPending] = useState('');
   const [error, setError] = useState('');
   const [exporting, setExporting] = useState(false);
-  const [warnings, setWarnings] = useState<string[]>([]);
   const [origin, setOrigin] = useState('');
   const controller = useRef<AbortController | null>(null);
   const lastNote = useRef<Note>();
@@ -93,7 +94,8 @@ export default function AcademicStudio({ docs, selected, onSelect, topic, onTopi
   const available = docs.filter(d => d.metadata.searchable);
   const target = isChapter(mode) ? chapterTarget(draft, modes[mode]) : undefined;
   const replaceable = suggestion?.section && matchingSection(draft, suggestion);
-  const paperRefs = bibliography(docs, draft.sources.filter(s => draft.body.includes('](#evidence-' + s.citation_number + ')')));
+  const activeRefs = activeCitations(draft.body, draft.sources);
+  const paperRefs = bibliography(docs, activeRefs.sources);
 
   useEffect(() => () => controller.current?.abort(), []);
   useEffect(() => {
@@ -101,13 +103,12 @@ export default function AcademicStudio({ docs, selected, onSelect, topic, onTopi
     lastNote.current = note;
     const open = () => {
       controller.current?.abort();
-      setDraft({ title: note.title, body: note.body, sources: note.sources });
+      setDraft({ title: note.title, body: note.body, sources: note.sources, ...provenance(note) });
       setPrevious(undefined);
       setOrigin('笔记副本');
       setPage('paper');
       setTask('outline');
       setEditing(false);
-      setWarnings([]);
       setError('');
       setSuggestion(undefined);
       setMaterial('');
@@ -149,11 +150,11 @@ export default function AcademicStudio({ docs, selected, onSelect, topic, onTopi
     try {
       const chapter = action === 'section' ? matchingSection(draft, part)?.label : undefined;
       const content = action === 'section' ? replaceSection(draft, part)
-        : action === 'append' ? appendSection(draft, part) : { body: part.body, sources: part.sources };
+        : action === 'append' ? appendSection(draft, part)
+          : { body: part.body, sources: part.sources, ...provenance(part) };
       const outline = action === 'replace' ? part.outline : draft.outline;
       setPrevious(hasBody ? draft : undefined);
       setDraft({ ...draft, ...content, outline, title: draft.title.trim() || part.title });
-      setWarnings(part.warnings);
       setOrigin(part.label);
       setSuggestion(undefined);
       setEditing(false);
@@ -169,7 +170,9 @@ export default function AcademicStudio({ docs, selected, onSelect, topic, onTopi
   }
   function insert(body: string) {
     try {
-      const content = appendSection(draft, { body, sources: [] });
+      const content = appendSection(draft, { body, sources: [],
+        generation: isDiagram ? 'diagram' : 'experiment',
+        warnings: isDiagram ? diagram?.warnings : ['请核实实验数据的来源、指标方向与单位。'] });
       setPrevious(draft);
       setDraft({ ...draft, ...content, title: draft.title || topic.slice(0, 180) || (isDiagram ? '模型架构' : '实验结果') });
       setOrigin('已插入' + (isDiagram ? '架构图' : '实验结果'));
@@ -200,12 +203,17 @@ export default function AcademicStudio({ docs, selected, onSelect, topic, onTopi
     if (!diagram) return;
     const code = figureMarkdown(diagram.graph);
     const t=diagram.target;
-    if (!t) {insert(code);return}
+    if (!t) {
+      insert(code + '\n\n' + (language === 'en'
+        ? 'Schematic based on the provided description. Check against the original source.'
+        : '按描述生成的示意图，需与原文核对。'));
+      return;
+    }
     if (t.body!==draft.body) {message.warning('文稿已有变化，请重新打开原图，或选择追加为新图。');return}
     const body=draft.body.slice(0,t.start)+code+draft.body.slice(t.end);
     if (body.length>100000) {message.warning('文稿超过 10 万字，请精简后重试。');return}
     setPrevious(draft);
-    setDraft({...draft,body});
+    setDraft({...draft,body,edited:true,warnings:[...new Set([...(draft.warnings || []), ...diagram.warnings])]});
     setDiagram({...diagram,target:{start:t.start,end:t.start+code.length,body}});
     setOrigin('已更新架构图');
     setEditing(false);
@@ -257,7 +265,8 @@ export default function AcademicStudio({ docs, selected, onSelect, topic, onTopi
         return;
       }
       const part = { ...response, section: isChapter(mode), outline: mode === 'outline' ? response.body : undefined,
-        ...citedText({ body: response.body, sources: rewrite ? fromText : response.sources }),
+        sources: citedText({ body: response.body, sources: rewrite ? fromText : response.sources }).sources,
+        warnings: [...new Set([...(rewrite ? original.warnings || [] : []), ...response.warnings])],
         title: (topic.trim() || modes[mode]).slice(0, 180),
         label: (response.generation === 'local' ? '本地模板' : 'AI 初稿') + ' · ' + modes[mode] };
       if (!hasBody) adopt(part, 'replace');
@@ -281,9 +290,9 @@ export default function AcademicStudio({ docs, selected, onSelect, topic, onTopi
       const filename = title.slice(0, 100);
       if (key === 'bib') {
         if (!refs.length) throw new Error('文稿尚未引用知识库原文。');
-        downloadText(filename + '.bib', bibtex(refs));
+        downloadText(filename + '.bib', bibtex(refs, content));
       } else if (key === 'tex') downloadText(filename + '.tex', latex(title, content, refs));
-      else await exportResearch(title, withReferences(content.body, refs), content.sources, key === 'md' ? 'md' : 'docx');
+      else await exportResearch(title, withReferences(content.body, refs), content.sources, key === 'md' ? 'md' : 'docx', content);
     } catch (err) { message.error(describe(err)); }
     finally { setExporting(false); }
   }
@@ -292,10 +301,11 @@ export default function AcademicStudio({ docs, selected, onSelect, topic, onTopi
     catch (err) { message.error(describe(err)); }
   }
   function resultPreview(part: Manuscript) {
-    const preview = (source: Source) => onPreview(source, part.sources);
+    const sources = part === draft ? activeRefs.sources : part.sources;
+    const preview = (source: Source) => onPreview(source, sources);
     return <>
-      <ResearchText body={part.body} sources={part.sources} onPreview={preview} onEditFigure={part===draft && !busy ? editFigure : undefined} />
-      <EvidenceList sources={part.sources} onPreview={preview} />
+      <ResearchText body={part.body} sources={sources} onPreview={preview} onEditFigure={part===draft && !busy ? editFigure : undefined} />
+      <EvidenceList sources={sources} onPreview={preview} />
     </>;
   }
 
@@ -379,6 +389,7 @@ export default function AcademicStudio({ docs, selected, onSelect, topic, onTopi
             placeholder={models.error ? '无法读取模型列表' : models.models.length ? '请选择模型' : '点击「配置模型」启用 AI'}
             options={models.models.map(m => ({ value: m.id, label: m.label }))} />
           <p className="aw-fine">点击 AI 生成会将{rewrite ? '输入的原文' : isDiagram ? '架构描述' : '主题、素材及所选论文的相关片段'}发送到所选模型。{!rewrite && !isDiagram && '本地模板不使用模型。'}</p>
+          {isDiagram && <p className="aw-fine">绘图仅依据描述，不读取论文。可用 A → B → C 指定顺序，用分号或换行分隔多条链，并为每个模块指定唯一名称。</p>}
         </div>
         {mode === 'results' && !suggestion && <p className="aw-fine">实测结果请填入写作素材。实验可视化中的数据不会自动发送给模型。</p>}
         {target && !suggestion && (target.untouched ?
@@ -400,7 +411,7 @@ export default function AcademicStudio({ docs, selected, onSelect, topic, onTopi
       <section ref={output} className="rs-surface aw-output" aria-label={isDiagram ? '架构图脚本' : '我的文稿'}>
         {isDiagram ? <>
           <div className="aw-between aw-head">
-            <h3>架构图{diagram && <span className="rs-tag ml-2">{format === 'mermaid' ? 'Mermaid' : 'TikZ'} · {diagram.target?'文稿插图':'AI 生成'}</span>}</h3>
+            <h3>架构图{diagram && <span className="rs-tag ml-2">{format === 'mermaid' ? 'Mermaid' : 'TikZ'} · {diagram.target?'文稿插图':'按描述生成的示意图'}</span>}</h3>
             {diagram && <div className="aw-row">
               <Button size="small" type="primary" disabled={busy}
                 onClick={putFigure}>{diagram.target?'更新文稿原图':'插图到文稿'}</Button>
@@ -412,7 +423,8 @@ export default function AcademicStudio({ docs, selected, onSelect, topic, onTopi
           {diagram ? <>
             {diagram.warnings.map(w => <p className="rs-warning" key={w}>{w}</p>)}
             <ArchitectureFigure key={diagramKey} graph={diagram.graph} disabled={busy}
-              onChange={graph=>setDiagram({...diagram,graph})} />
+              onChange={graph=>setDiagram({...diagram, graph,
+                warnings:[...new Set([...diagram.warnings, '图形已编辑或重排。请在导出前核对模块及连线方向。'])]})} />
             <details className="nm-source"><summary>查看图形源码</summary>
             <div className="aw-between"><h3>图形源码</h3>
               <Button size="small" onClick={() => void navigator.clipboard.writeText(script)
@@ -429,7 +441,7 @@ export default function AcademicStudio({ docs, selected, onSelect, topic, onTopi
             <div className="aw-row"><h3>我的文稿</h3>{origin && <span className="rs-tag">{origin}</span>}</div>
             <div className="aw-row">
               {previous && <Popconfirm title="回到上一次插入或替换前？" okText="撤销" cancelText="取消"
-                onConfirm={() => { setDraft(previous); setPrevious(undefined); setOrigin(''); setWarnings([]); onClosePreview(); }}>
+                onConfirm={() => { setDraft(previous); setPrevious(undefined); setOrigin(''); onClosePreview(); }}>
                 <Button size="small" disabled={busy}>撤销合并</Button>
               </Popconfirm>}
               <Button size="small" disabled={busy} onClick={() => setEditing(!editing)}>{editing ? '预览' : '编辑'}</Button>
@@ -461,13 +473,15 @@ export default function AcademicStudio({ docs, selected, onSelect, topic, onTopi
             {suggestion.warnings.map(w => <p className="rs-warning" key={w}>{w}</p>)}
             <div className="aw-suggestion-body">{resultPreview(suggestion)}</div>
           </section>}
-          {warnings.map(w => <p key={w} className="rs-warning">{w}</p>)}
+          {hasBody && <p className="aw-fine">{statusLabel(draft, !!activeRefs.sources.length)}</p>}
+          {draft.warnings?.map(w => <p key={w} className="rs-warning">{w}</p>)}
+          {activeRefs.error && <p role="alert" className="rs-warning">{activeRefs.error}</p>}
           <Input aria-label="文稿标题" className="aw-title" variant="borderless" value={draft.title} disabled={busy}
             maxLength={180} placeholder="未命名文稿" onChange={e => setDraft({ ...draft, title: e.target.value })} />
           {editing ? <>
             <Input.TextArea aria-label="编辑文稿" autoSize={{ minRows: 13, maxRows: 30 }} disabled={busy}
               className="aw-editor" value={draft.body} maxLength={100000} placeholder="输入正文，支持 Markdown…"
-              onChange={e => setDraft({ ...draft, body: e.target.value })} />
+              onChange={e => setDraft({ ...draft, body: e.target.value, edited: true })} />
             <p className="aw-fine mt-2">请在「预览」中点「编辑此图」调整架构图，保留图中排版注释。请保留引用链接，例如 [1](#evidence-1)。</p>
           </> : hasBody ? <div className="aw-copy">{resultPreview(draft)}</div> :
             <div className="aw-blank">
@@ -481,14 +495,14 @@ export default function AcademicStudio({ docs, selected, onSelect, topic, onTopi
             </div>}
           {paperRefs.length > 0 && <div className="aw-refs">
             <h3>参考文献</h3>
-            {paperRefs.map(p => <p key={p.id}>[{p.markers}] {p.ref} {p.incomplete &&
+            {paperRefs.map(p => <p key={p.key}>[{p.markers}] {p.ref} {p.incomplete &&
               <span className="rs-tag">书目信息待补全</span>}</p>)}
             <p className="aw-fine">正文编号对应原文片段。导出时仅保留正文已引用的文献，书目信息取自知识库。</p>
           </div>}
           <div className="aw-between aw-footer">
-            <span>{draft.body.length.toLocaleString()} 字符 · {draft.sources.length} 个原文片段</span>
+            <span>{draft.body.length.toLocaleString()} 字符 · {activeRefs.sources.length} 个原文片段</span>
             <Popconfirm title="清空当前文稿并开始新稿？" description="请先保存需要的内容，已存笔记会保留。" okText="新建" cancelText="取消"
-              onConfirm={() => { setDraft(empty); setPrevious(undefined); setSuggestion(undefined); setWarnings([]); setError('');
+              onConfirm={() => { setDraft(empty); setPrevious(undefined); setSuggestion(undefined); setError('');
                 setOrigin(''); setEditing(false); setOriginal(empty); setMaterial(''); onTopic(''); onClosePreview(); }}>
               <button type="button" className="rs-text-button" disabled={busy}>新建文稿</button>
             </Popconfirm>

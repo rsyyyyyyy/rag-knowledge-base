@@ -59,7 +59,9 @@ function ReadingCard({row:{item,paper},index,tab,papers,tools,saved,markPaper,in
         {paper.favorite && <span>已收藏</span>}
       </div>
       <h3><button type="button" onClick={()=>tools.onOpen(id)}>{paper.title}</button></h3>
-      {question && <div className="rd-question"><strong>研究问题</strong> {question}
+      {question && <div className="rd-question"><strong>研究问题</strong>
+        <small> · {item?.question_origin === 'explicit' ? '原文转述' :
+          item?.question_origin === 'local' ? '规则归纳，待核实' : '归纳内容，待核实'} </small>{question}
         {item?.question_proof && sourceLink(item.question_proof,'看原文',tools)}
       </div>}
       {first && <ReasonLine reason={first} papers={papers} tools={tools}/>}

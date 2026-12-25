@@ -25,6 +25,11 @@ export type ExperimentSheet = {
   name: string;
   columns: string[];
   rows: (string | number | null)[][];
+  has_header?: boolean;
+  header_inferred?: boolean;
+  formula_count?: number;
+  missing_cache?: number;
+  simulated?: boolean;
 };
 
 async function post<T>(path: string, body: BodyInit, signal?: AbortSignal): Promise<T> {
@@ -42,10 +47,11 @@ export function writeSection(data: WritingRequest, signal: AbortSignal) {
   return post<WritingResult>('writing', JSON.stringify(data), signal);
 }
 
-export async function importExperiments(file: File, signal?: AbortSignal): Promise<ExperimentSheet[]> {
+export async function importExperiments(file: File, signal?: AbortSignal, hasHeader?: boolean): Promise<ExperimentSheet[]> {
   const form = new FormData();
   form.append('file', file);
-  const { sheets } = await post<{ sheets: ExperimentSheet[] }>('experiments/import', form, signal);
+  const query = hasHeader === undefined ? '' : '?has_header=' + hasHeader;
+  const { sheets } = await post<{ sheets: ExperimentSheet[] }>('experiments/import' + query, form, signal);
   if (!sheets?.length) throw new Error('文件中没有可用的数据表。');
   return sheets;
 }

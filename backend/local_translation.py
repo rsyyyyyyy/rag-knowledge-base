@@ -7,6 +7,7 @@ from functools import lru_cache
 from threading import Lock
 
 from install_translation import MODEL_DIR
+from claim_checks import compact as folded, directions, has_term, supported, version_conflict, wrong_version
 
 logger = logging.getLogger(__name__)
 _lock = Lock()
@@ -114,6 +115,7 @@ def translate(text):
     def numbers(value):
         return sorted(re.findall(r"\d+(?:\.\d+)?%?", re.sub(r"(?<=\d),(?=\d{3}\b)|\s+(?=%)", "", value)))
     if (not chinese(translated) or numbers(translated) != numbers(text)
+            or not supported(translated, [text], strict=True)
             or re.search(r"(.{2,12})\1{2,}", translated) or "#evidence-" in translated):
         return ""
     return translated
@@ -126,6 +128,9 @@ _VALUE = r"\d+(?:\.\d+)?"
 def _metrics(text):
     """Read explicit metric/value pairs, preserving the paper's units."""
     clean = re.sub(r"(?<=[a-z])-\s*\n\s*(?=[a-z])|\s", "", text)
+    context = directions(text)
+    if "neg" in context or {"up", "down"} <= context:
+        return ""
     scores = re.findall(rf"({_METRIC})(?:of|is|=|:|reaches)({_VALUE}%?)", clean, re.I)
     changes = re.findall(rf"({_VALUE})(percentagepoints?|points?)on({_METRIC})", clean, re.I)
     changes += [(v, u, m) for m, v, u in re.findall(
@@ -140,11 +145,10 @@ def _metrics(text):
         if len(scores) == 2 and gains:
             parts.append(f"相较文中对照方法，两项指标分别提升 {gains[1]} 和 {gains[2]}")
     if changes:
-        unit = "个百分点" if changes[0][1].lower().startswith("percentage") else "点"
-        direction = "提升" if re.search("outperform|surpass|improv|gain", clean, re.I) else "差值为"
-        if re.search("decline|drop|decrease|reduc|notoutperform|notimprov", clean, re.I):
-            direction = "差值为"
-        parts.append("，".join(f"{label(m)}{direction} {value} {unit}" for value, _, m in changes))
+        direction = "提升" if "up" in context else "下降" if "down" in context else "差值为"
+        for value, raw_unit, metric in changes:
+            unit = "个百分点" if raw_unit.lower().startswith("percentage") else "点"
+            parts.append(f"{label(metric)}{direction} {value} {unit}")
     return "。".join(parts) + "。" if parts else ""
 
 
@@ -161,13 +165,15 @@ def _technical_clause(text):
 
 def describe(excerpt, label, topic):
     """Return a Chinese reading aid, not a replacement for the linked original."""
+    candidates = re.findall(r"[A-Za-z][A-Za-z0-9.-]{1,}(?:\s+\d+\.\d+)?", topic)
+    if version_conflict(excerpt, topic) or any(wrong_version(excerpt, n) for n in candidates):
+        return "选段涉及其他版本，未将其数值归入当前主题，请查看原句。"
     if chinese(excerpt):
         return " ".join(excerpt.split())
     compact = re.sub(r"(?<=[a-z])-\s*\n\s*(?=[a-z])|\s", "", excerpt)
-    names = [name for name in re.findall(r"[A-Za-z][A-Za-z0-9.-]{2,}", topic)
-             if name.casefold() in compact.casefold()]
+    names = [name for name in candidates if has_term(folded(excerpt), name)]
     subject = "、".join(dict.fromkeys(names))
-    if "数据" in label and subject:
+    if "数据" in label and subject and "neg" not in directions(excerpt):
         count = r"(\d{1,3}(?:,\d{3})+|\d+)"
         sample = re.search(count + r"samplesannotatedwith(\d+)", compact, re.I)
         split = re.search(rf"{count},{count},and{count}samplesfortraining,validation,andtesting", compact, re.I)
@@ -175,16 +181,15 @@ def describe(excerpt, label, topic):
             return (f"{subject} 含 {sample[1]} 个样本、{sample[2]} 类标签。"
                     f"训练、验证和测试集分别有 {split[1]}、{split[2]} 和 {split[3]} 个样本。")
         if "benchmark" in compact.lower() or "dataset" in compact.lower():
-            task = "多模态意图识别" if "multimodalintentrecognition" in compact.lower() else "实验"
-            return f"文中将 {subject} 用于{task}评测。" + ("还设置了范围外样本检测任务。" if "ooddetection" in compact.lower() else "")
+            return f"原文涉及 {subject}，具体用途和数据划分请核对原句。"
     metrics = _metrics(excerpt)
     if metrics:
-        return (f"{subject} 上，" if subject else "") + metrics
+        return (f"原文涉及 {subject}。 " if subject else "") + metrics
     # Do not let general-purpose translation expand acronyms into unrelated
     # entities. Paper identifiers remain visible in the heading and the quote.
     raw = re.sub(r"^(?:\d+(?:\.\d+)*\s*(?:methodology|method|overview|conclusion)\s*)+|^[•\s]+", "", excerpt, flags=re.I)
     clean = readable(raw)
-    clean = re.sub(r"^\b[A-Z]{2,9}\b(?=\s+[a-z])", "The proposed method", clean)
+
     clean = re.sub(r"\s*\((?:Figure|Fig\.?)\s*\d+\)|,\s*as illustrated in Figure\s*\d+", "", clean, flags=re.I)
     clean = re.sub(r"\bSection \d+(?:\.\d+)*\s*", "", clean)
     clean = re.sub(r"^These findings point to future research that captures ", "Future work should capture ",

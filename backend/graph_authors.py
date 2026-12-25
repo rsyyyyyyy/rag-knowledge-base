@@ -10,7 +10,8 @@ _EQUAL = (r"(?:co-?firstauthors?|jointfirstauthors?|(?:have)?contribut(?:ed|e)eq
           r"equalcontributions?|共同第一作者|共同一作|同等贡献|贡献相同)")
 _ROLE = re.compile(f"(?P<corresponding>{_CORRESPONDING})|(?P<co_first>{_EQUAL})")
 _MARKS = r"[*†‡✉§#]"
-_SUFFIX = re.compile(r"[a-z\d,]{0,10}(" + _MARKS + r"(?:,?" + _MARKS + r")*)")
+_SUFFIX = re.compile(r"(?:(?:\d{1,3}|[a-z])(?:,(?:\d{1,3}|[a-z])){0,5})?,?("
+                     + _MARKS + r"(?:,?" + _MARKS + r")*)")
 _SEPARATOR = r"(?:,?and|,|、|&|和|与|及)"
 
 
@@ -50,6 +51,32 @@ def author_roles(db, paper, version, generation):
             by_name.setdefault(_compact(name), i)
     if not by_name:
         return
+    lines = list(_front_lines(db, generation, version))
+    # Some external metadata expands the middle names on the PDF. Prefer
+    # the printed spelling only when a *unique* contraction is present in
+    # a marked byline alongside a second exact author. Preserve the conflict.
+    printed = {}
+    short = defaultdict(list)
+    for i in by_name.values():
+        words = names[i].split()
+        if len(words) >= 3:
+            short[_compact(words[0] + words[-1])].append(i)
+    for alias, candidates in short.items():
+        if len(candidates) != 1 or alias in by_name:
+            continue
+        idx = candidates[0]
+        full = _compact(names[idx])
+        if any(full in _compact(line) for _, line in lines):
+            continue
+        for chunk, line in lines:
+            raw = _compact(line)
+            if (re.search(re.escape(alias) + r"(?=[\d,*†‡✉§#])", raw)
+                    and any(k in raw for k in by_name if by_name[k] != idx)
+                    and not re.search(r"@|https?:|orcid", raw)):
+                printed[idx] = (" ".join((names[idx].split()[0], names[idx].split()[-1])), (chunk, line))
+                by_name.pop(full)
+                by_name[alias] = idx
+                break
     # Name tokens allow matching squashed PDF text without assigning a note
     # to every author on the same line. Prefer a full name to its substring.
     matcher = re.compile("|".join(map(re.escape, sorted(by_name, key=len, reverse=True))))
@@ -59,7 +86,7 @@ def author_roles(db, paper, version, generation):
     after = re.compile(r"^(?:[:;,=]|为|是)*(" + people + ")")
     marked, notes = defaultdict(dict), defaultdict(dict)
     claims = defaultdict(dict)
-    for chunk, line in _front_lines(db, generation, version):
+    for chunk, line in lines:
         raw = _compact(line)
         if not raw or len(raw) > 2000:
             continue
@@ -88,7 +115,9 @@ def author_roles(db, paper, version, generation):
                 for i in ids:
                     claims[i][role] = [context]
             else:
-                footnote = re.fullmatch(r"(" + _MARKS + r")[:.]?(?:theseauthors|denotes?|表示)?", left)
+                # Several notes can occupy the same line, e.g. "* Equal
+                # contribution. † Corresponding authors." Require a boundary.
+                footnote = re.search(r"(?:^|[.;。；])(" + _MARKS + r")[:.]?(?:theseauthors|denotes?|表示)?$", left)
                 if footnote:
                     notes[footnote[1]][role] = context
 
@@ -100,7 +129,7 @@ def author_roles(db, paper, version, generation):
             continue
         for i, byline in marked[mark].items():
             claims[i].setdefault(role, [note, byline])
-    for i in by_name.values():
+    for i in sorted(by_name.values()):
         roles = []
         if "co_first" in claims[i]:
             roles.append("co_first")
@@ -109,4 +138,6 @@ def author_roles(db, paper, version, generation):
         if "corresponding" in claims[i]:
             roles.append("corresponding")
         evidence = [ref for role in roles for ref in claims[i].get(role, [])]
-        yield names[i], roles, list(dict.fromkeys(evidence))
+        if i in printed:
+            evidence.append(printed[i][1])
+        yield printed[i][0] if i in printed else names[i], roles, list(dict.fromkeys(evidence)), names[i]

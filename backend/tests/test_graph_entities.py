@@ -54,6 +54,14 @@ class GraphEntitiesTest(TestCase):
         self.assertNotIn(("a", "MIntRec"), graph)
         self.assertNotIn(("a", "IEMOCAP"), graph)
 
+    def test_uppercase_heading_connectors_are_not_benchmarks(self):
+        self.add("survey", "A LARGE-SCALE BENCHMARK\nDATASET FOR TERRAIN PREDICTION",
+                 "THE DATASET IS AVAILABLE.", "We evaluate on the TERRAIN-24 dataset.")
+        graph = self.graph()
+        for label in ("THE", "FOR", "IS", "LARGE-SCALE", "BENCHMARK", "DATASET"):
+            self.assertNotIn(("survey", label), graph)
+        self.assertIn(("survey", "TERRAIN-24"), graph)
+
     def test_methods_topics_metrics_and_problems(self):
         self.add("a", "MultimodalIntentRecognition is our task.", "We compared our method with MAG-BERT.",
                  "我们采用对比学习缓解模态不一致。", "We report the metrics ACC, F1 and WF1.",
@@ -203,6 +211,33 @@ class GraphEntitiesTest(TestCase):
         self.assertEqual(graph["test", "多模态意图识别"]["kind"], "studies")
         self.assertEqual(graph["test", "语音识别"]["kind"], "mentions")
         self.assertEqual(graph["test", "目标检测"]["kind"], "mentions")
+
+    def test_background_is_not_a_task_and_new_fields_need_title_confirmation(self):
+        self.add("test", "Numerous datasets exist in speech recognition.",
+                 "We study urban stormwater management.")
+        self.papers[0]["title"] = "Urban stormwater management across coastal cities"
+        graph = self.graph()
+        self.assertEqual(graph["test", "语音识别"]["kind"], "mentions")
+        self.assertEqual(graph["test", "urban stormwater management"]["kind"], "studies")
+
+    def test_data_roles_and_versioned_names_have_separate_evidence(self):
+        self.add("test", "We use a detector pre-\ntrained on the RiverMap v1.3 dataset.",
+                 "We evaluate on the RiverMap v2.0 dataset.", "We train on the IceNet 2.2 dataset.",
+                 "We use the ImageNet-21K dataset for validation.")
+        graph = self.graph()
+        self.assertEqual(graph["test", "RiverMap v1.3"]["kind"], "pretrains")
+        self.assertEqual(graph["test", "RiverMap v2.0"]["dataset_role"], "evaluation")
+        self.assertEqual(graph["test", "IceNet 2.2"]["dataset_role"], "training")
+        self.assertEqual(graph["test", "ImageNet-21K"]["dataset_role"], "validation")
+        self.assertNotIn(("test", "ImageNet"), graph)
+
+    def test_classification_table_retains_wp_without_promoting_arbitrary_symbols(self):
+        self.add("x", "Table: ACC(↑) F1(↑) P(↑) R(↑) WF1(↑) WP(↑)")
+        self.add("y", "We use WP for scheduling. P and R denote our inputs.")
+        graph = self.graph()
+        for metric in ("ACC", "F1", "Precision", "Recall", "WF1", "WP"):
+            self.assertEqual(graph["x", metric]["kind"], "measures")
+        self.assertNotIn(("y", "WP"), graph)
 
     def test_saved_question_rechecked_outside_generation_cache(self):
         quote = "Accurate measurements require adjustment for thermal drift."

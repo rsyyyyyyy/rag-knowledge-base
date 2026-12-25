@@ -1,5 +1,5 @@
 import { forwardRef } from 'react';
-import { colors, fmt, scale, type Chart } from './experimentData';
+import { colors, fmt, provenance, scale, type Chart } from './experimentData';
 
 const ink = '#142b4e';
 const muted = '#52637b';
@@ -147,10 +147,10 @@ export default forwardRef<SVGSVGElement, { chart: Chart }>(function ExperimentFi
   return <svg ref={ref} width={width} height={height} viewBox={'0 0 ' + width + ' ' + height}
     aria-label={chart.title} role="img" fontFamily="Arial, Microsoft YaHei, sans-serif" fontSize="13" fill={ink}
     style={{ width: '100%', minWidth: width * .77, maxWidth: width * 1.22, margin: '0 auto', height: 'auto' }}>
-    <title>{chart.title}</title>
+    <title>{provenance(chart) + chart.title}</title>
     <rect width={width} height={height} fill="#fff" />
     <text x={width / 2} y="31" textAnchor="middle" fontSize="18" fontWeight="600">
-      {(chart.demo ? '【模拟数据】' : '') + short(chart.title, 35)}
+      {provenance(chart) + short(chart.title, 42 - provenance(chart).length)}
     </text>
     {keys.map((k, i) => {
       const row = Math.floor(i / across);

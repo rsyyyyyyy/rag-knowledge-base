@@ -2,9 +2,10 @@
 
 import re
 from bisect import bisect_right
+from functools import lru_cache
 from pathlib import Path
 
-from graph_seeds import _DOI, _NUMBERED, _PRIVATE, _YEAR, _clean, _doi, _reference_title
+from graph_seeds import _ARXIV, _DOI, _NUMBERED, _PRIVATE, _YEAR, _clean, _doi, _reference_title
 from pdf_evidence import pdf_version
 from pdf_text import PDFIUM_LOCK, clean_text, pdfium
 from research_discovery import AFTER_REFERENCE, REFERENCE
@@ -89,6 +90,8 @@ def _entries(text):
     """Find boundaries before parsing titles so DOIs stay with their authors."""
     markers = list(_NUMBERED.finditer(text))
     if markers and (markers[0][1] or markers[0].start() == 0):
+        if markers[0].start() and text[:markers[0].start()].strip():
+            yield from _entries(text[:markers[0].start()].strip())
         for i, match in enumerate(markers):
             end = markers[i + 1].start() if i + 1 < len(markers) else len(text)
             yield match.start(), text[match.start():end].strip(), match.end() - match.start()
@@ -147,6 +150,11 @@ def _title(entry, numbered):
             split = _SENTENCE.split(entry, maxsplit=2)
             if len(split) == 3 and _DATE.search(split[2]):
                 title = split[1]
+        elif not title and numbered:
+            # Numbered works with an explicit author statement but no year.
+            split = _SENTENCE.split(entry.rstrip(". "), maxsplit=2)
+            if len(split) == 2 and len(split[0]) <= 90:
+                title = split[1]
     title = _clean(title)
     if (len(title) > 350 or _PRIVATE.search(title) or re.match(r"(?i)^(?:doi\b|arxiv\b|10\.\d+/)", title)
             or not re.search(r"[^\W\d_]{2}", title)):
@@ -154,7 +162,7 @@ def _title(entry, numbered):
     return title
 
 
-def _parse(pages):
+def _parse(pages, *, graph=False):
     if not pages:
         return []
     starts, parts, size = [], [], 0
@@ -167,36 +175,69 @@ def _parse(pages):
         entry = text[prefix:].strip()
         if not entry:
             continue
-        identifiers = {_doi(m[0]) for m in _DOI.finditer(entry)}
+        identifiers = {_doi(m[0]) for m in _DOI.finditer(entry)} - {""}
         body = _DOI.sub("", entry)
         date = _YEAR.search(body) or _START_DATE.search(body) or _LAST_YEAR.search(body) or _DATE.search(body)
         year = _DATE.search(date[0]) if date else None
-        result.append({
+        row = {
             "title": _title(body, bool(prefix)),
-            "doi": identifiers.pop() if len(identifiers) == 1 else "",
+            "doi": next(iter(identifiers)) if len(identifiers) == 1 else "",
             "year": int(year[0]) if year else None,
             "page": pages[bisect_right(starts, offset) - 1][0],
             "text": text,
-        })
+        }
+        if graph:
+            number = _NUMBERED.match(text)
+            arxiv = {m[1] + "." + m[2] for m in _ARXIV.finditer(body)}
+            row.update(number=int(number[1] or number[2]) if number else None,
+                       arxiv=arxiv.pop() if len(arxiv) == 1 and not identifiers else "")
+            # A malformed entry may have swallowed a second reference.
+            # Never bind a title or identifier across an ambiguous boundary.
+            if len(identifiers) > 1:
+                continue
+        result.append(row)
     return result
+
+
+@lru_cache(maxsize=96)
+def _pdf_bibliography(directory, version, stamp, numbers):
+    # Bound cache by document version and file identity, never by a mutable paper ID.
+    return tuple(_pdf_pages(directory, version, [(p, "") for p in numbers]))
+
+
+def _original(directory, version, pages):
+    if not directory or not re.fullmatch(r"[0-9a-f]{64}", version) or not pages:
+        return ()
+    try:
+        stat = (Path(directory) / "uploads" / (version + ".pdf")).stat()
+    except OSError:
+        return ()
+    return _pdf_bibliography(str(directory), version, (stat.st_mtime_ns, stat.st_size),
+                             tuple(page for page, _ in pages))
+
+
+def reference_pages(db, generation, version, directory):
+    """Use the same snapshot for the graph, recommendation and reference list."""
+    chunks = {}
+    for index, content in db.execute("""
+        SELECT json_extract(metadata,'$.page_index'), content FROM indexed_chunks
+        WHERE generation=? AND json_valid(metadata)
+        AND COALESCE(json_extract(metadata,'$.version_id'),?)=? ORDER BY rowid
+    """, (generation, version, version)):
+        page = index + 1 if isinstance(index, int) and index >= 0 else None
+        chunks.setdefault(page, []).append(content)
+    pages = _section((p, "\n".join(parts)) for p, parts in chunks.items())
+    return _original(directory, version, pages) or pages
 
 
 def local_references(catalog, document_id: str) -> list[dict]:
     """Read the active version only. Missing documents or bibliographies give []."""
     with catalog.connect() as db:
-        rows = db.execute("""
-            SELECT a.version_id, json_extract(c.metadata,'$.page_index'), c.content
-            FROM active_indexes a JOIN indexed_chunks c ON c.generation=a.generation
+        row = db.execute("""
+            SELECT a.version_id, a.generation FROM active_indexes a
             JOIN catalog_records r ON r.id=a.doc_id AND r.kind='documents'
-            WHERE a.doc_id=? AND json_valid(c.metadata)
-            AND COALESCE(json_extract(c.metadata,'$.version_id'),a.version_id)=a.version_id
-            ORDER BY c.rowid
-        """, (document_id,))
-        version = ""
-        chunks = {}
-        for version, index, content in rows:
-            page = index + 1 if isinstance(index, int) and index >= 0 else None
-            chunks.setdefault(page, []).append(content)
-    pages = _section((p, "\n".join(parts)) for p, parts in chunks.items())
-    original = _pdf_pages(getattr(catalog, "directory", None), version, pages)
-    return _parse(original) or _parse(pages)
+            WHERE a.doc_id=?
+        """, (document_id,)).fetchone()
+        if not row:
+            return []
+        return _parse(reference_pages(db, row[1], row[0], getattr(catalog, "directory", None)))

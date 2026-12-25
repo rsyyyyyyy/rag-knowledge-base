@@ -7,7 +7,7 @@ export const relationLabels = {
 } as const;
 export type Relation = keyof typeof relationLabels;
 export type Reason = {kind:Relation; label:string; origin:string|null; proofs: Source[]; count:number};
-export type Recommendation = {id:string; question?:string; question_proof?:Source; signals?:Reason[]; reasons:string[]};
+export type Recommendation = {id:string; question?:string; question_origin?:string; question_proof?:Source; signals?:Reason[]; reasons:string[]};
 export interface Suggestions {
   recommendations: Recommendation[];
   papers:Paper[]; available:number;

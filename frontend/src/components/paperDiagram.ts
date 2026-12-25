@@ -176,6 +176,15 @@ export function restoreDiagram(lines: string[], direction: Direction): Architect
     }
   }
   const nodes = blocksFor(spec).map((node,i) => ({ ...node, x: Number(data.boxes[i][1]), y: Number(data.boxes[i][2]) }));
+  check(nodes.length === data.boxes.length && data.paths.length === spec.edges.length);
+  check(!overlap(nodes) && nodes.every(n => inside(n.x-n.width/2,n.y-n.height/2) && inside(n.x+n.width/2,n.y+n.height/2)));
+  // ELK rounds path coordinates to .001. The first and last points must
+  // actually touch their declared boxes, even when IDs still match the text.
+  const onPort = (id: string, p: Point) => {
+    const n = nodes.find(n => n.id === id)!;
+    const dx = Math.abs(n.x-p.x) - n.width/2, dy = Math.abs(n.y-p.y) - n.height/2;
+    return Math.abs(Math.max(dx, dy)) <= .01;
+  };
   const edges = spec.edges.map(({from,to},i) => {
     const [a,b,coords] = data.paths[i];
     check(a===from && b===to && Array.isArray(coords) && coords.length>=4 && coords.length<=512 && coords.length%2===0);
@@ -184,7 +193,11 @@ export function restoreDiagram(lines: string[], direction: Direction): Architect
       check(inside(coords[j],coords[j+1]));
       points.push({ x:coords[j], y:coords[j+1] });
     }
+    check(onPort(from, points[0]) && onPort(to, points[points.length-1]));
+    check(points.every((p,j) => !j || p.x === points[j-1].x || p.y === points[j-1].y));
     return {from,to,points};
   });
-  return { width, height, paper, direction, nodes, edges };
+  const graph = { width, height, paper, direction, nodes, edges };
+  check(!crossesBlock(graph));
+  return graph;
 }

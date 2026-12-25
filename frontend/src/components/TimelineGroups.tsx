@@ -36,7 +36,7 @@ export default function TimelineGroups({ kind, groups, ungrouped, single, select
   }
   return <div className={'kg-timeline kg-tl-' + kind}>
     <p className="kg-muted">
-      {byTopic ? '按原文支持的研究方向分组。' : '按论文实际使用的数据集或基准分组，不同版本分开列出。'}
+      {byTopic ? '按原文支持的研究方向分组。' : '按原文评测基准分组，排除仅预训练、训练或验证的记录。版本分开显示，同组仍需核对任务和划分。'}
       同篇可跨组，同年论文并列。
     </p>
     {groups.map(group => <section key={group.id} className="kg-tl-group" aria-label={group.label}>
@@ -44,7 +44,7 @@ export default function TimelineGroups({ kind, groups, ungrouped, single, select
         <h3>{group.label}</h3>
         <span className="kg-muted">{group.papers.length} 篇</span>
         <button className="kg-text" onClick={() => choose(single ? '' : group.id)}>{single ? '全部分组' : '只看本组'}</button>
-        {group.papers.length >= 2 && group.papers.length <= 6 &&
+        {group.comparisonReady && group.papers.length >= 2 && group.papers.length <= 6 &&
           <button className="kg-text" title="在论文对比页打开本组论文"
             onClick={() => tools.onAnalyze('compare', group.papers.map(p => p.id), group.label)}>对比本组 ↗</button>}
       </header>
@@ -54,7 +54,7 @@ export default function TimelineGroups({ kind, groups, ungrouped, single, select
       </div>)}
     </section>)}
     {ungrouped.length > 0 && <details className="kg-tl-other" open={groups.length === 0}>
-      <summary>未归组 · {ungrouped.length} 篇 · {byTopic ? '暂无研究方向依据' : '暂无使用基准或数据集的依据'}</summary>
+      <summary>未归组 · {ungrouped.length} 篇 · {byTopic ? '暂无研究方向依据' : '暂无明确的评测基准依据'}</summary>
       {ungrouped.map(p => paperRow(p))}
     </details>}
   </div>;

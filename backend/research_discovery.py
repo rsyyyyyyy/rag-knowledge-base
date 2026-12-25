@@ -13,7 +13,7 @@ from fastapi import APIRouter
 from pydantic import BaseModel, Field
 
 from evidence_grounding import quote_span
-from metadata_enrichment import DOI, normalize_doi
+from metadata_enrichment import normalize_doi
 from search_text import normalized, terms
 
 
@@ -192,65 +192,6 @@ def _shared_terms(db, papers, versions):
             yield {"from": a, "to": b, "kind": "shared", "details": names, "examples": proof, "weight": 0.45}
 
 
-def _references(db, papers, versions):
-    # Conservative matching: a unique DOI or full substantial title inside an
-    # explicit references section. Similarity and shared authors never imply citation.
-    targets = defaultdict(list)
-    for p in papers:
-        if p["doi"]:
-            targets[p["doi"]].append(p["id"])
-        title = " ".join(re.findall(r"[^\W_]+", normalized(p["title"])))
-        if len(title) >= 20 or len(re.findall(r"[\u3400-\u9fff]", title)) >= 10:
-            targets[title].append(p["id"])
-    unique = {key: ids[0] for key, ids in targets.items() if len(ids) == 1}
-    titles = {key: target for key, target in unique.items() if not DOI.fullmatch(key)}
-    if not unique:
-        return
-    for paper in papers:
-        source = paper["id"]
-        version, generation = versions[source]
-        seen = {source}
-        # Avoid reading the huge word-coordinate JSON until an actual match.
-        rows = db.execute("""
-            SELECT c.id,c.content,s.title FROM indexed_chunks c
-            LEFT JOIN section_passages p ON p.chunk_id=c.id AND p.generation=c.generation
-            LEFT JOIN document_sections s ON p.section_id=s.id AND s.generation=c.generation
-            WHERE c.generation=? ORDER BY c.rowid DESC LIMIT 100
-        """, (generation,)).fetchall()
-        in_refs = False
-        for chunk_id, content, section in reversed(rows):
-            heading = REFERENCE.search(content)
-            if heading or REFERENCE.fullmatch(section or ""):
-                in_refs = True
-            if not in_refs:
-                continue
-            text = content[heading.end():] if heading else content
-            end = AFTER_REFERENCE.search(text)
-            if end:
-                in_refs = False
-                text = text[:end.start()]
-            matches = [(unique.get(normalize_doi(m[0])), "DOI", m[0]) for m in DOI.finditer(text)]
-            words = list(re.finditer(r"[^\W_]+", text))
-            canonical = " ".join(normalized(m[0]) for m in words)
-            for title, target in titles.items():
-                if target in seen:
-                    continue
-                pos = (" " + canonical + " ").find(" " + title + " ")
-                if pos >= 0:
-                    first = canonical[:pos].count(" ")
-                    last = first + title.count(" ")
-                    matches.append((target, "完整题名", text[words[first].start():words[last].end()]))
-            for target, method, quote in matches:
-                if not target or target in seen:
-                    continue
-                row = db.execute("SELECT id,content,metadata FROM indexed_chunks WHERE id=?", (chunk_id,)).fetchone()
-                proof = _reference_source(paper, version, row, quote)
-                if proof:
-                    seen.add(target)
-                    yield {"from": source, "to": target, "kind": "citation",
-                           "details": [method], "proof": proof}
-
-
 def discover(catalog, request, collection=None):
     selected = None if request.document_ids is None else set(request.document_ids)
     with catalog.connect() as db:
@@ -288,7 +229,9 @@ def discover(catalog, request, collection=None):
                 "SELECT content FROM indexed_chunks WHERE generation=? ORDER BY rowid LIMIT 3", (generation,)
             ))
             abstracts[doc_id] = REFERENCE.split(abstracts[doc_id], maxsplit=1)[0]
-        citations = list(_references(db, papers, versions))
+        from graph_bibliography import direct_citations
+        citations = list(direct_citations(db, papers, versions, getattr(catalog, "directory", None),
+                                          {doc for doc, meta, *_ in docs if meta.get("title")}))
         shared = list(_shared_terms(db, papers, versions))
         from graph_entities import extract_entities
         from graph_insights import cached_insights, vector_samples
@@ -298,6 +241,8 @@ def discover(catalog, request, collection=None):
         entities, links = extract_entities(db, papers, versions, insights)
         if request.mode == "graph":
             samples = vector_samples(db, versions) if collection is not None else {}
+    from graph_page_checks import check_graph_pages
+    check_graph_pages(getattr(catalog, "directory", None), papers, links)
     vectors = _weights(papers, abstracts)
     edges = citations + shared + list(_relations(papers, vectors))
     report = {"papers": papers, "available": len(docs)}

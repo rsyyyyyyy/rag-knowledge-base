@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState, type PointerEvent } from 'rea
 import { Modal } from 'antd';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
-import { citationNumberFromHref } from '../citationLinks';
+import { citationNumberFromHref, remarkCitationLinks } from '../citationLinks';
 import { ResearchModelSettings } from './ResearchModelSettings';
 import { useResearchModels } from './useResearchModels';
 import { API_BASE_URL, type Source } from '../services/api';
@@ -42,7 +42,7 @@ interface Props {
   documentId: string;
   versionId: string;
   onPreview: (source: Source) => void;
-  onSaveNote?: (body: string, sources: Source[]) => void;
+  onSaveNote?: (body: string, sources: Source[], status: { generation: 'extract' | 'model'; warnings: string[] }) => void;
 }
 
 const labels = { figure: '插图', table: '表格', formula: '公式', custom: '手动选区' };
@@ -81,8 +81,9 @@ function VisualResult({ result, onPreview, onSaveNote }: Pick<Props, 'onPreview'
   };
   function save() {
     const body = [result.question + ' [1](#evidence-1)', title + (result.model_label ? ' · ' + result.model_label : ''),
-      result.warning, result.answer].filter(Boolean).join('\n\n');
-    onSaveNote?.(body, Array.from(sources.values()));
+      result.answer].filter(Boolean).join('\n\n');
+    onSaveNote?.(body, Array.from(sources.values()),
+      { generation: extract ? 'extract' : 'model', warnings: result.warning ? [result.warning] : [] });
   }
 
   return (
@@ -95,7 +96,7 @@ function VisualResult({ result, onPreview, onSaveNote }: Pick<Props, 'onPreview'
         <>
           <p className="font-medium">{result.question}</p>
           <div className="chat-markdown space-y-1 overflow-x-auto leading-6">
-            <ReactMarkdown remarkPlugins={[remarkGfm]}
+            <ReactMarkdown remarkPlugins={[remarkGfm, [remarkCitationLinks, new Set(sources.keys())]]}
               disallowedElements={['img']} components={{
                 a: ({ href, children }) => {
                   const n = citationNumberFromHref(href);
@@ -508,7 +509,9 @@ function Reader({ documentId, versionId, onPreview, onSaveNote }: Props) {
               </div>
             </details>}
             {!busy && (draft || (result?.partial && !result.warning)) && <p className="text-xs text-amber-700 dark:text-amber-300">以下为已收到的部分回答，内容不完整。</p>}
-            {draft && <p className="whitespace-pre-wrap break-words rounded-lg bg-gray-50 p-3 leading-6 dark:bg-slate-800">{draft}</p>}
+            {draft && <p className="whitespace-pre-wrap break-words rounded-lg bg-gray-50 p-3 leading-6 dark:bg-slate-800">
+                {/[0-9]/.test(draft) ? '正在核对读数和出处，完成后显示结果…' : draft}
+              </p>}
             {result && <VisualResult result={result} onPreview={onPreview} onSaveNote={result.partial ? undefined : onSaveNote} />}
           </div>
         </div>

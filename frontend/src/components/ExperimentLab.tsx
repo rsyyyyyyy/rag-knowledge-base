@@ -1,10 +1,10 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Button, Input, Pagination, Select, message } from 'antd';
+import { Button, Checkbox, Input, Pagination, Select, message } from 'antd';
 import { Icon } from '@iconify/react';
 import { importExperiments, type ExperimentSheet } from '../services/academic';
 import ExperimentFigure from './ExperimentFigure';
 import ExperimentPaste, { type PasteSource } from './ExperimentPaste';
-import { chartDefaults, isRankingSample } from './parseTable';
+import { chartDefaults, isSimulation } from './parseTable';
 import {
   candidates, caption, compare, download, example, getPoints, kinds, limits, pythonScript, resultText, saveImage,
   type Chart, type Kind, type Measure, type Unit,
@@ -33,7 +33,9 @@ function RawData({ sheet }: { sheet: ExperimentSheet }) {
 }
 
 function Workspace({ sheet, name, onInsert }: Props & { sheet: ExperimentSheet; name: string }) {
-  const demo = sheet === example || isRankingSample(sheet);
+  const demo = isSimulation(sheet);
+  const [cacheReviewed, setCacheReviewed] = useState(false);
+  const cached = !!sheet.formula_count;
   const available = useMemo(() => candidates(sheet), [sheet]);
   const [initial] = useState(() => chartDefaults(sheet, available));
   const [x, setX] = useState(initial.x);
@@ -50,15 +52,17 @@ function Workspace({ sheet, name, onInsert }: Props & { sheet: ExperimentSheet; 
   const start = (page - 1) * limit;
   const points = getPoints(sheet, x, measures, start, limit);
   const series = measures.map(m => {
-    const label = sheet.columns[m.column];
+    const label = sheet.columns[m.column].replace(/[↑↓⇧⇩⬆⬇]/g, '').trim();
     return label + (m.unit !== 'plain' && !/[%％]/.test(label) ? ' (%)' : '') + (m.lower ? ' ↓' : ' ↑');
   });
   const pointOptions = points.map((p, value) => ({ label: p.label, value }));
-  const defaultTitle = sheet === example ? '模型性能对比' : demo ? '检索排序模型训练表现' : sheet.name + ' · 实验结果';
-  const chart: Chart = { demo, kind, title: title.trim() || defaultTitle,
+  const defaultTitle = sheet === example ? '模型性能对比' : sheet.name + ' · 实验结果';
+  const chart: Chart = { demo, cached, kind, title: title.trim() || defaultTitle,
     xTitle: x < 0 ? '数据行号' : sheet.columns[x], series, measures, points };
   const missing = points.reduce((sum, p) => sum + p.values.filter(v => v === null).length, 0);
-  const problem = !available.length ? '未找到数值列，请检查文件格式。'
+  const problem = cached && !cacheReviewed ? '请先检查原始数据并确认公式已在 Excel 中重算。'
+    : measures.some(m => m.unitPending || m.directionPending) ? '请在“指标方向与单位”中确认标为待选的项目，再生成图表和排名。'
+    : !available.length ? '未找到数值列，请检查文件格式。'
     : !measures.length ? '请至少选择一个数值指标，分类列不能同时用作指标。'
       : kind === 'radar' && measures.length < 3 ? '雷达图需要至少 3 个数值指标。'
         : missing === measures.length * points.length ? '当前区间没有有效数值，请调整区间或指标。' : '';
@@ -80,6 +84,13 @@ function Workspace({ sheet, name, onInsert }: Props & { sheet: ExperimentSheet; 
     if (svg.current) void saveImage(svg.current, png).catch(() => message.error('图片导出失败，请尝试使用 SVG。'));
   }
   return <>
+    {sheet.has_header !== undefined && <small>{sheet.header_inferred && '自动识别 · '}
+      {sheet.has_header ? '首行用作表头' : '首行已保留为数据'} · {sheet.rows.length} 条记录
+      {sheet.header_inferred && '。请检查行数和列名。如有误，在“导入文件”旁指定首行用途后重新导入。'}</small>}
+    {cached && <div className="rs-warning">
+      <p>此表有 {sheet.formula_count} 个公式，{sheet.missing_cache ?? 0} 个没有可用缓存，按缺失处理。只读取上次保存的缓存值，不执行公式。缓存可能过期，请在 Excel 重算并保存后导入。</p>
+      <Checkbox checked={cacheReviewed} onChange={e => setCacheReviewed(e.target.checked)}>已检查重算结果，同意使用该表缓存值</Checkbox>
+    </div>}
     <RawData sheet={sheet} />
     <div className="exp-layout">
       <section className="exp-settings" aria-label="实验图表设置">
@@ -100,21 +111,27 @@ function Workspace({ sheet, name, onInsert }: Props & { sheet: ExperimentSheet; 
             [...measures, ...available].find(m => m.column === id)!))} />
         {!!measures.length && <>
           <h4>指标方向与单位</h4>
-          {measures.map(({ column, lower, unit }) => {
-            const isPercent = available.find(m => m.column === column)?.unit === 'percent';
+          {measures.map(({ column, lower, unit, unitPending, directionPending, hasPercent, mixedRange }) => {
             const label = sheet.columns[column];
             return <div className="exp-metric" key={column}>
               <div>{label}</div>
-              <Select size="small" aria-label={label + ' 优劣方向'} value={lower ? 1 : 0}
+              <Select size="small" aria-label={label + ' 优劣方向'} value={directionPending ? undefined : lower ? 1 : 0}
+                placeholder="待选方向" status={directionPending ? 'warning' : undefined}
                 options={[{ value: 0, label: '↑ 高优' }, { value: 1, label: '↓ 低优' }]}
-                onChange={v => setSetting(column, { lower: !!v })} />
-              <Select size="small" aria-label={label + ' 单位'} value={unit}
-                options={[{ value: 'plain', label: '原值' }, { value: 'percent', label: '百分数 %' },
-                  { value: 'ratio', label: '比例 ×100%', disabled: isPercent }]}
-                onChange={(v: Unit) => setSetting(column, { unit: v })} />
+                onChange={v => setSetting(column, { lower: !!v, directionPending: false })} />
+              <Select size="small" aria-label={label + ' 单位'} value={unitPending ? undefined : unit}
+                placeholder="待选单位" status={unitPending ? 'warning' : undefined}
+                options={[{ value: 'plain', label: '原值', disabled: hasPercent }, { value: 'percent', label: '百分数 %' },
+                  { value: 'ratio', label: '比例 ×100%' },
+                  ...(mixedRange ? [{ value: 'mixed', label: '仅 |值|≤1 转换' }] : [])]}
+                onChange={(v: Unit) => setSetting(column, { unit: v, unitPending: false })} />
+              {(unitPending || unit === 'mixed') && <small style={{gridColumn:'1 / -1'}}>
+                {mixedRange ? '若 80 和 0.9 分别代表 80% 和 90%，请选择“仅 |值|≤1 转换”。此选项将 1 转为 100%，不适用于 1 代表 1% 的列。'
+                  : '单位可能混用。0.9 是 0.9% 请选择“百分数”，表示 90% 请选择“比例”。'}
+              </small>}
             </div>;
           })}
-          <small>请核对自动选择的方向。百分数保留原值，比例会乘以 100，百分比之差用百分点表示。</small>
+          <small>列名的 ↑ ↓ 优先。百分数保留原值，比例仅将未带 % 的数字乘以 100，百分比之差用百分点表示。</small>
         </>}
       </section>
       <section className="exp-plot" aria-label="实验可视化">
@@ -192,6 +209,7 @@ export default function ExperimentLab({ onInsert }: Props) {
   const [revision, setRevision] = useState(0);
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
+  const [header, setHeader] = useState<'auto'|'header'|'data'>('auto');
   const [pasted, setPasted] = useState<PasteSource>();
   const [editing, setEditing] = useState(false);
   const input = useRef<HTMLInputElement>(null);
@@ -213,8 +231,10 @@ export default function ExperimentLab({ onInsert }: Props) {
     setLoading(true);
     setError('');
     try {
-      const data = (await importExperiments(file, controller.signal)).filter(s => s.rows.length && s.columns.length);
+      const data = (await importExperiments(file, controller.signal, header === 'auto' ? undefined : header === 'header'))
+        .filter(s => s.rows.length && s.columns.length);
       if (!data.length) throw new Error('未找到有数据的工作表。');
+      if (data.some(s => s.has_header === undefined)) throw new Error('当前后端不支持首行和公式检查，请更新后端后再导入。');
       if (!controller.signal.aborted) load(data, file.name);
     } catch (e) {
       if (!controller.signal.aborted) setError(e instanceof Error ? e.message : '导入失败，请检查文件。');
@@ -227,7 +247,7 @@ export default function ExperimentLab({ onInsert }: Props) {
     <div className="exp-tools">
       <div className="exp-buttons">
         <h3>{name}</h3>
-        {(sheets[index] === example || isRankingSample(sheets[index])) && <span className="rs-tag">仅供演示</span>}
+        <span className="rs-tag">{isSimulation(sheets[index]) ? '模拟数据 · 仅供演示' : '用户数据 · 未核验'}</span>
         {sheets.length > 1 && <Select aria-label="工作表" value={index} style={{ width: 190 }}
           options={sheets.map((s, i) => ({ value: i, label: s.name }))} onChange={setIndex} />}
       </div>
@@ -235,6 +255,8 @@ export default function ExperimentLab({ onInsert }: Props) {
         <input ref={input} hidden aria-label="选择实验数据" type="file" accept=".csv,.tsv,.xlsx"
           onChange={e => { const file = e.target.files?.[0]; e.target.value = ''; if (file) void upload(file); }} />
         <Button disabled={loading || editing} onClick={() => load([example], '模拟数据')}>载入示例</Button>
+        <Select aria-label="导入文件首行用途" value={header} disabled={loading || editing} onChange={setHeader}
+          options={[{value:'auto',label:'自动识别首行'},{value:'header',label:'首行为表头'},{value:'data',label:'首行为数据'}]} />
         <Button disabled={editing} loading={loading} icon={<Icon icon="solar:upload-linear" />}
           onClick={() => input.current?.click()}>导入文件</Button>
         <Button type="primary" disabled={loading || editing} aria-expanded={editing}

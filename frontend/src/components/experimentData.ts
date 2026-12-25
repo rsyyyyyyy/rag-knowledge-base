@@ -1,7 +1,10 @@
 import type { ExperimentSheet } from '../services/academic';
 
-export type Unit = 'plain' | 'percent' | 'ratio';
-export type Measure = { column: number; lower: boolean; unit: Unit };
+export type Unit = 'plain' | 'percent' | 'ratio' | 'mixed';
+export type Measure = {
+  column: number; lower: boolean; unit: Unit;
+  directionPending?: boolean; unitPending?: boolean; hasPercent?: boolean; mixedRange?: boolean;
+};
 export type Point = { label: string; values: (number | null)[] };
 export type Kind = 'bar' | 'line' | 'radar' | 'heat';
 export interface Chart {
@@ -12,6 +15,7 @@ export interface Chart {
   measures: Measure[];
   points: Point[];
   demo: boolean;
+  cached?: boolean;
 }
 
 export const colors = ['#355fce', '#119487', '#e09531', '#925ab7', '#cb5965', '#408ebf'];
@@ -38,12 +42,33 @@ export function numeric(cell: ExperimentSheet['rows'][number][number]) {
   return Number.isFinite(n) && Math.abs(n) < 1e100 ? n : null;
 }
 
+function direction(header: string) {
+  const up = /↑|⇧|⬆|higher\s+is\s+better|越[高大多]越好/i.test(header);
+  const down = /↓|⇩|⬇|lower\s+is\s+better|越[低小少]越好/i.test(header);
+  if (up || down) return { lower: down && !up, directionPending: up === down };
+  // Composite indicators like "error reduction" invert the usual direction.
+  // When no arrow or known objective resolves the meaning, ask before ranking.
+  const delta = /(?:降低|减少|提升|改善|变化|改进|节约|节省|reduc|gain|change|improv|saving|delta)/i.test(header);
+  const low = /(?:\b(?:loss|error|latency|delay|time|rmse|mse|mae|params|wer|cer|perplexity|cost)s?\b|耗时|时延|延迟|错误|误差|损失|成本|耗能)/i.test(header);
+  const high = /(?:\b(?:accuracy|acc|f1|recall|precision|auc|auroc|ndcg|mrr|map|bleu|iou|psnr|ssim|throughput|score)\b|准确率|精确率|召回率|覆盖率|吞吐量|得分|评分)/i.test(header);
+  return { lower: low, directionPending: delta || low === high };
+}
+
+const marked = (v: unknown) => /[%％]\s*$/.test(String(v));
+
 export function candidates(sheet: ExperimentSheet): Measure[] {
   return sheet.columns.flatMap((header, column) => {
-    if (!sheet.rows.some(row => numeric(row[column]) !== null)) return [];
-    const percent = /[%％]/.test(header) || sheet.rows.some(row => /[%％]\s*$/.test(String(row[column])));
-    return [{ column, unit: percent ? 'percent' : 'plain',
-      lower: /(?:loss|error|latency|delay|time\b|mse|mae|params|耗时|时延|延迟|错误|误差|损失|↓)/i.test(header) }];
+    const cells = sheet.rows.map(row => row[column]).filter(v => numeric(v) !== null);
+    if (!cells.length) return [];
+    const tagged = cells.some(marked);
+    const hasPercent = tagged || /[%％]/.test(header);
+    const bare = cells.filter(v => !marked(v)).map(v => Math.abs(numeric(v)!));
+    const small = bare.some(n => n > 0 && n <= 1);
+    const mixedRange = small && bare.some(n => n > 1);
+    const unitPending = (tagged && !!bare.length) || (small && (hasPercent || mixedRange &&
+      /acc|precision|recall|f1|auc|正确率|准确率|精确率|召回率/i.test(header)));
+    return [{ column, unit: hasPercent ? 'percent' : 'plain', hasPercent,
+      unitPending, mixedRange, ...direction(header.replaceAll('_',' ')) }];
   });
 }
 
@@ -53,8 +78,11 @@ export function getPoints(sheet: ExperimentSheet, x: number, measures: Measure[]
     label: !label ? 'Row ' + (start + i + 1)
       : labels.indexOf(label) === labels.lastIndexOf(label) ? label : label + ' (#' + (start + i + 1) + ')',
     values: measures.map(m => {
-      const n = numeric(sheet.rows[start + i][m.column]);
-      return n !== null && m.unit === 'ratio' ? n * 100 : n;
+      const cell = sheet.rows[start + i][m.column];
+      const n = numeric(cell);
+      if (m.unitPending || n === null) return null;
+      const convert = m.unit === 'ratio' || (m.unit === 'mixed' && Math.abs(n) <= 1);
+      return convert && !marked(cell) ? n * 100 : n;
     }),
   }));
 }
@@ -76,25 +104,31 @@ function signed(n: number) {
 
 export function compare(chart: Chart, baseline: number, target: number) {
   const { points, measures, series } = chart;
-  return measures.map(({ lower, unit }, j) => {
+  return measures.map(({ lower, unit, directionPending }, j) => {
     const a = points[baseline]?.values[j] ?? null, b = points[target]?.values[j] ?? null;
     const absolute = a !== null && b !== null ? Number((b - a).toPrecision(12)) : null;
     const change = absolute === null || !a || a < 0 ? null : absolute * 100 / a;
     const relative = change !== null && Number.isFinite(change) ? signed(change) + '%' : '—';
     const number = (value: number | null) => value === null ? '—' : fmt(value) + (unit !== 'plain' ? '%' : '');
     const delta = absolute === null ? '—' : signed(absolute) + (unit !== 'plain' ? ' pp' : '');
-    const gain = absolute === null ? null : Math.sign(lower ? -absolute : absolute);
+    const gain = absolute === null || directionPending ? null : Math.sign(lower ? -absolute : absolute);
     const valid = points.filter(p => p.values[j] !== null);
     const optimum = (lower ? Math.min : Math.max)(...valid.map(p => p.values[j] as number));
-    const best = valid.filter(p => p.values[j] === optimum);
+    const best = directionPending ? [] : valid.filter(p => p.values[j] === optimum);
     return { name: series[j], from: number(a), to: number(b), delta, relative, gain, best,
       value: best.length ? number(optimum) : '—', lower };
   });
 }
 
+export function provenance(chart: Chart, english = false) {
+  const source = chart.demo ? (english ? '[Simulated data] ' : '【模拟数据】')
+    : (english ? '[User data, unverified] ' : '【用户数据，未核验】');
+  return source + (chart.cached ? (english ? '[Excel cached values] ' : '【公式缓存】') : '');
+}
+
 export function caption(chart: Chart, baseline: number, target: number, english: boolean) {
-  const { points, demo } = chart;
-  const label = demo ? (english ? '[Simulated data] ' : '【模拟数据】') : '';
+  const { points } = chart;
+  const label = provenance(chart, english);
   const head = english ? 'Comparison of ' + points.length + ' experimental conditions. '
     : '按' + chart.xTitle + '比较 ' + points.length + ' 组实验结果。';
   const details = compare(chart, baseline, target).map(r => {
@@ -131,7 +165,7 @@ export function resultText(chart: Chart, baseline: number, target: number, summa
     [r.name, r.from, r.to, r.delta, r.relative]);
   const header = ['指标', chart.points[baseline].label, chart.points[target].label, '差值', '相对变化'];
   return [
-    '### ' + (chart.demo ? '【模拟数据】' : '') + escapeCell(chart.title), '',
+    '### ' + provenance(chart) + escapeCell(chart.title), '',
     escapeCell(summary), '',
     ...[header, header.map(() => '---'), ...rows].map(cells => '| ' + cells.map(escapeCell).join(' | ') + ' |'),
     '', '来源为 ' + escapeCell(source) + '。差值为对照目标减基线，pp 表示百分点，基线非正时不计算相对变化。',
@@ -141,7 +175,7 @@ export function resultText(chart: Chart, baseline: number, target: number, summa
 // Plain data encoded as JSON inside a string literal. Never interpolate labels as Python code.
 export function pythonScript(chart: Chart) {
   const data = JSON.stringify({
-    kind: chart.kind, title: (chart.demo ? '[Simulated] ' : '') + chart.title,
+    kind: chart.kind, title: provenance(chart, true) + chart.title,
     x: chart.xTitle, labels: chart.points.map(p => p.label),
     values: chart.points.map(p => p.values), columns: chart.series,
     lower: chart.measures.map(m => m.lower), colors,

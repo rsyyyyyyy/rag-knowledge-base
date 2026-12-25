@@ -26,6 +26,7 @@ from pdf_evidence import pdf_version, reading_blocks
 from model_completion import complete, generation_error, stream_completion
 from model_settings import official, FLASH, OFFICIAL, transport_options
 from visual_context import related_sources
+from visual_checks import checked_answer
 
 logger = logging.getLogger(__name__)
 
@@ -452,8 +453,13 @@ def create_visual_router(load_documents_meta, resolve_path, get_text_client, tex
         sources = [source]
         if request.mode != "extract":
             answer, cited = _citations(answer, context)
-            sources.extend(cited)
-            if context and not cited:
+            answer, rejected = checked_answer(answer, source, cited, request.kind)
+            if rejected:
+                warnings = [*warnings, "已移除与原文数值、单位或比较方向不符的内容。"]
+            elif request.mode == "vision":
+                warnings = [*warnings, "图像解读需核对选区。未抽取到的像素、图例和公式含义无法自动验证。"]
+            sources.extend(s for s in cited if f"(#evidence-{s['citation_number']})" in answer)
+            if context and len(sources) == 1:
                 warnings = [*warnings, "回答没有标明有效的正文编号，目前仅能跳转到选区。"]
         return {"mode": request.mode, "answer": answer, "source": source, "sources": sources,
                 "model_label": model, "warning": " ".join(warnings)}

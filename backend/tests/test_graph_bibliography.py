@@ -106,3 +106,26 @@ class BibliographyTest(unittest.TestCase):
         for ids in ([], ["a", "a"], list("abcdefg"), ["a", "missing"]):
             with self.assertRaises(HTTPException):
                 self.graph(*ids)
+
+    def test_trailing_year_citation_and_coupling_have_consistent_evidence(self):
+        from graph_bibliography import direct_citations
+        from research_discovery import _paper
+        self.paper("a", "Measuring coastal erosion using satellites",
+                   "References\nAna Costa. Spring tides on barrier islands. Ocean Sci., 2020.",
+                   "John Davis. Energy fluxes at tropical shorelines. J. Phys., 2021.")
+        self.paper("b", "Spring tides on barrier islands", "References",
+                   "John Davis. Energy fluxes at tropical shorelines. J. Phys., 2021.", year=2020)
+        self.paper("c", "Spring tides on barrier islands 2.0", year=2020)
+        result = self.graph("a", "b", "c")
+        self.assertEqual([(e["kind"], e["source"], e["target"]) for e in result["links"]],
+                         [("citation", "a", "b"), ("coupling", "a", "b")])
+        papers = [_paper(doc, json.loads(metadata)["metadata"]) for doc, metadata in
+                  self.db.execute("SELECT id,metadata FROM catalog_records")]
+        [direct] = direct_citations(self.db, papers, {k: ("current", k) for k in "abc"}, None, set("abc"))
+        self.assertEqual(direct["proof"], result["links"][0]["evidence"][0]["proof"])
+
+    def test_conflicting_author_names_block_title_only_matches(self):
+        title = "Microwave spectroscopy and the thermal history of ancient pottery"
+        self.paper("a", "An archaeological study", "References\n[1] Miller, J. 2020. " + title + ".")
+        self.paper("b", title, authors=["Jane Rivers"], year=2020)
+        self.assertEqual(self.graph("a", "b")["links"], [])

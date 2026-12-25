@@ -271,6 +271,7 @@ export interface Source {
   evidence_id?: string;
   citation_number?: number;
   citation_precision?: 'fragment' | 'page' | 'line' | 'quote' | 'text';
+  page_check?: 'continuous' | 'review_layout' | 'unavailable';
   span_id?: string;
   element_refs?: string[];
   claim?: string;
@@ -748,7 +749,7 @@ export const copyDocument = async (doc_id: string, folder_id: string): Promise<{
 };
 
 // 批量操作文件
-export const batchOperateDocuments = async (operation: 'move' | 'delete' | 'rename' | 'permission', doc_ids: string[], folder_id?: string, new_name?: string): Promise<{ message: string }> => {
+export const batchOperateDocuments = async (operation: 'move' | 'copy' | 'delete' | 'rename' | 'permission', doc_ids: string[], folder_id?: string, new_name?: string): Promise<{ message: string }> => {
   const params = new URLSearchParams();
   params.append('operation', operation);
   params.append('doc_ids', doc_ids.join(','));

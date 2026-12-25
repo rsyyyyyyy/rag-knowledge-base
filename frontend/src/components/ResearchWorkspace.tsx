@@ -8,6 +8,8 @@ import { EvidenceLink, EvidenceList, ExportButtons, ResearchText, type Preview }
 import ResearchDiscovery from './ResearchDiscovery';
 import ResearchNotes from './ResearchNotes';
 import { ResearchModelSettings } from './ResearchModelSettings';
+import { activeCitations } from '../citationLinks';
+import { statusLabel } from '../services/provenance';
 import { useResearchModels } from './useResearchModels';
 import './research.css';
 
@@ -103,6 +105,9 @@ export default function ResearchWorkspace({ active, scope, onOpen, onEdit, onLib
   const pane = useRef<HTMLDivElement>(null);
   const mode = tab === 'compare' || tab === 'review' || tab === 'gaps' ? tab : null;
   const report = mode ? reports[mode] : undefined;
+  const citations = report && activeCitations(report.body, report.sources);
+  const cited = citations?.sources ?? [];
+  const edited = !!report && report.body !== report.markdown;
   const models = useResearchModels(active);
   const available = docs.filter(d => d.metadata.searchable);
   const minPapers = tab === 'compare' ? 2 : 1;
@@ -156,7 +161,7 @@ export default function ResearchWorkspace({ active, scope, onOpen, onEdit, onLib
     else if (selected.length >= 6) message.info('已选满 6 篇，请先移除一篇。');
     else setSelected([...selected, id]);
   }
-  function preview(source: Source, group = report?.sources) {
+  function preview(source: Source, group = cited) {
     const versionId = getSourcePdfVersion(source);
     const related = versionId && group && source.id !== 'attachment'
       ? group.filter(item => item.id === source.id && getSourcePdfVersion(item) === versionId)
@@ -284,14 +289,16 @@ export default function ResearchWorkspace({ active, scope, onOpen, onEdit, onLib
                   onClick={() => edit({ editing: !report.editing })}>{report.editing ? '预览' : '编辑'}</Button>}
                 <Button size="small" type="primary" disabled={!report.body.trim()} onClick={() => onEdit({
                   title: report.title, kind: mode, body: report.body, sources: report.sources,
+                  generation: report.generation, warnings: report.warnings, edited,
                 })}>存入笔记</Button>
-                <ExportButtons {...report} />
+                <ExportButtons {...report} sources={cited} edited={edited} />
               </div>
             </div>
             {report.query !== key && <p className="rs-warning">设置已更改，下面仍是上一次生成的结果。</p>}
             <p className="mb-2 text-xs text-slate-500 dark:text-slate-400">
-              已引用 {new Set(report.sources.map(source => source.id)).size} / {report.papers.length} 篇论文，共 {report.sources.length} 处原文。点击编号查看原文，文末可展开论文信息和引用片段。
+              已引用 {new Set(cited.map(source => source.id)).size} / {report.papers.length} 篇论文，共 {cited.length} 处原文。{statusLabel({generation: report.generation, edited}, cited.length > 0)}。
             </p>
+            {citations?.error && <p role="alert" className="rs-warning">{citations.error}</p>}
             {report.warnings.map((warning, i) => <p key={i} className="rs-warning">{warning}</p>)}
             {report.compatible_retry && report.query === key && <div className="mb-3 flex flex-wrap items-center gap-2">
               <Button size="small" disabled={!!running} onClick={() => start(mode, 'compatible')}>精简材料重新生成</Button>
@@ -302,9 +309,9 @@ export default function ResearchWorkspace({ active, scope, onOpen, onEdit, onLib
                 <Input.TextArea aria-label="编辑分析结果" value={report.body} autoSize={{ minRows: 12, maxRows: 30 }}
                   maxLength={100000} onChange={e => edit({ body: e.target.value })} />
                 <p className="mt-2 text-xs text-slate-500">保留原有引用编号，修改后请核对原文。存入笔记后可长期保留。</p>
-              </> : <ResearchText body={report.body} sources={report.sources} onPreview={preview} />}
+              </> : <ResearchText body={report.body} sources={cited} onPreview={preview} />}
             {report.papers.map(paper => <EvidenceList key={paper.id} paper={paper}
-              sources={report.sources.filter(source => source.id === paper.id)} onPreview={preview} />)}
+              sources={cited.filter(source => source.id === paper.id)} onPreview={preview} />)}
           </section>}
         </>}
         {(tab === 'graph' || tab === 'recommendations') && active &&

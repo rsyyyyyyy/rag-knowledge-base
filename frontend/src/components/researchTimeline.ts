@@ -6,6 +6,7 @@ export type TimelineKind = 'topic' | 'dataset';
 export interface TimelineGroup {
   id: string;
   label: string;
+  comparisonReady?: boolean;
   proofs: Map<string, Source>;
   papers: Paper[];
   years: { year: number | null; papers: Paper[] }[];
@@ -19,19 +20,41 @@ export function buildTimeline(model: Model, allowed: ReadonlySet<string>, kind: 
   const role = kind === 'topic' ? 'studies' : 'uses';
   const byEntity = new Map<string, TimelineGroup>();
   const remaining = new Set(allowed);
+  const directions = new Map<string, Set<string>>();
+  if (kind === 'dataset') {
+    for (const { source, target, kind: relation, proof } of model.links) {
+      const paper = model.papers.get(source);
+      if (relation !== 'studies' || !paper || model.index.get(target)?.kind !== 'topic' ||
+          proof?.id !== source || !proof.excerpt?.trim() ||
+          (paper.version_id && [proof.version_id, proof.document_version_id].some(v => v && v !== paper.version_id))) continue;
+      if (!directions.has(source)) directions.set(source, new Set());
+      directions.get(source)!.add(target);
+    }
+  }
 
   // Use the full evidence graph, independent of the canvas limits and the mentions toggle.
-  for (const { source, target, kind: relation, proof } of model.links) {
+  for (const { source, target, kind: relation, proof, dataset_role } of model.links) {
     if (relation !== role || !allowed.has(source)) continue;
+    // Legacy graph responses omit roles. Explicit training/validation-only
+    // evidence must never place a paper on an evaluation timeline.
+    if (kind === 'dataset' && dataset_role && dataset_role !== 'evaluation') continue;
     const entity = model.index.get(target);
     const paper = model.papers.get(source);
     if (entity?.kind !== kind || !paper || proof?.id !== source || !proof.excerpt?.trim()) continue;
     if (paper.version_id && [proof.version_id, proof.document_version_id].some(v => v && v !== paper.version_id)) continue;
 
-    let group = byEntity.get(target);
+    // An identical dataset can support unrelated tasks. Do not bundle those
+    // into a single comparison. Multiple/unknown tasks require manual review.
+    const keyed = kind === 'dataset' && !!dataset_role;
+    const topics = directions.get(source);
+    const topic = keyed && topics?.size === 1 ? [...topics][0] : undefined;
+    const identity = keyed ? JSON.stringify([target, topic]) : target;
+    let group = byEntity.get(identity);
     if (!group) {
-      group = { id: target, label: entity.label, proofs: new Map(), papers: [], years: [] };
-      byEntity.set(target, group);
+      const suffix = keyed ? ' · ' + (topic ? model.index.get(topic)!.label : '任务待核对') : '';
+      group = { id: identity, label: entity.label + suffix,
+        comparisonReady: kind === 'topic' || !!topic, proofs: new Map(), papers: [], years: [] };
+      byEntity.set(identity, group);
     }
     if (group.proofs.has(source)) continue;
     group.proofs.set(source, proof);

@@ -562,7 +562,9 @@ def document_status(doc: dict, snapshot=None) -> dict:
     metadata = dict(doc["metadata"])
     if snapshot is None:
         snapshot = ingest_store.status_snapshot(doc["id"])
-    path, size, job_id, status, error = snapshot.get(doc["id"], (None,) * 5)
+    path, size, job_id, status, error, *version = snapshot.get(doc["id"], (None,) * 5)
+    if version:
+        metadata["version_id"] = version[0]
     metadata["searchable"] = path is not None
     if path:
         metadata["size"] = size

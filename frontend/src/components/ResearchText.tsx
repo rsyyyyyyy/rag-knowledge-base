@@ -5,6 +5,7 @@ import { Button, message } from 'antd';
 import { citationNumberFromHref, remarkCitationLinks } from '../citationLinks';
 import type { Source } from '../services/api';
 import { exportResearch } from '../services/research';
+import type { Provenance } from '../services/provenance';
 import ArchitectureFigure from './ArchitectureFigure';
 import { manuscriptFigures } from './manuscriptFigures';
 
@@ -77,11 +78,11 @@ export function EvidenceList({ sources, onPreview, paper }: {
   </details>;
 }
 
-export function ExportButtons({ title, body, sources }: {title: string; body: string; sources: Source[]}) {
+export function ExportButtons({ title, body, sources, ...status }: {title: string; body: string; sources: Source[]} & Provenance) {
   const [busy, setBusy] = useState('');
   async function download(format: 'docx' | 'md') {
     setBusy(format);
-    try { await exportResearch(title, body, sources, format); }
+    try { await exportResearch(title, body, sources, format, status); }
     catch (err) { message.error(err instanceof Error ? err.message : '导出失败'); }
     finally { setBusy(''); }
   }

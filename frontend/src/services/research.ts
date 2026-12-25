@@ -1,4 +1,5 @@
 import { API_BASE_URL, type Source } from './api';
+import { provenance, type Provenance } from './provenance';
 
 export type AnalysisMode = 'compare' | 'review' | 'gaps';
 export type AnalysisMethod = 'model' | 'compatible' | 'local';
@@ -8,7 +9,8 @@ export const kindNames: Record<NoteKind, string> = {
   answer: '问答', annotation: '原文标注', manual: '随笔', visual: '图表解读', writing: '学术写作',
 };
 
-export interface Draft {
+export interface Draft extends Provenance {
+  verification?: 'review_required' | 'source_linked_review_required';
   title: string;
   kind: NoteKind;
   body: string;
@@ -86,11 +88,11 @@ export async function removeNote(note: NoteSummary) {
   await researchRequest('/notes/' + encodeURIComponent(note.id) + '?revision=' + note.revision, { method: 'DELETE' });
 }
 
-export async function exportResearch(title: string, markdown: string, sources: Source[], format: 'docx' | 'md') {
+export async function exportResearch(title: string, markdown: string, sources: Source[], format: 'docx' | 'md', status: Provenance = {}) {
   const prepared = format === 'docx' && /mermaid|latex|tikz/.test(markdown)
     ? (await import('../components/manuscriptFigures')).prepareWordFigures(markdown, title)
     : { markdown, images: [] };
-  const res = await researchRequest('/export', payload({ title, markdown: prepared.markdown, sources, format }));
+  const res = await researchRequest('/export', payload({ title, markdown: prepared.markdown, sources, format, ...provenance(status) }));
   let file = await res.blob();
   if (prepared.images.length) {
     file = await (await import('./figurePng')).addWordImages(file, prepared.images);

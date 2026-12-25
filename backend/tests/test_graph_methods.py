@@ -84,3 +84,10 @@ class GraphMethodsTest(TestCase):
         self.assertNotIn("MapleNet", found)
         self.assertEqual(found["DeltaFuse"]["kind"], "uses")
         self.assertEqual(found["DeltaFuse"]["proof"]["version_id"], "v2")
+
+    def test_hyphenated_dotted_model_preserved_without_adjective_or_figure_fragments(self):
+        found = self.methods("WeutilizeCobalt-3.5-\nturboforthefirststep.",
+                             "We propose a Language-Guided framework.",
+                             "We compare against Fig.6.",
+                             "WeproposeaTemporalCausal\nReasoningmodulethatimprovesresults.")
+        self.assertEqual(set(found), {"Cobalt-3.5-turbo"})

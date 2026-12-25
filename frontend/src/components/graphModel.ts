@@ -11,6 +11,7 @@ export const relationNames: Record<string, string> = {
   limitation: '报告局限', mentions: '仅提及', authored: '作者', citation: '引用', shared: '共同术语',
   author: '同名作者', topic: '主题相近（线索）', semantic: '语义相近（线索）', improves: '改进', contrast: '结论差异',
   common: '共用数据集', related: '同一研究方向',
+  pretrains: '预训练数据', auxiliary: '辅助指标',
 };
 export interface Paper {
   id: string; title: string; filename: string; year: number | null;
@@ -26,6 +27,8 @@ export type Link = {
   question?: string; question_origin?: string;
   author_roles?: AuthorRole[];
   method_role?: 'proposed';
+  dataset_role?: 'evaluation' | 'validation' | 'training' | 'pretraining' | 'unspecified';
+  metadata_name?: string;
 };
 type Edge = {
   id: string; from: string; to: string; kind: string; details: string[];
@@ -101,6 +104,7 @@ export function prepare(result: Network) {
   // Derive paper-to-paper links only from matching, evidence-backed roles.
   const byEntity = new Map<string, Link[]>();
   for (const link of links) {
+    if (link.dataset_role === 'pretraining') continue;
     if (!link.proof || !(link.kind === 'uses' && index.get(link.target)?.kind === 'dataset' || link.kind === 'studies')) continue;
     if (!byEntity.has(link.target)) byEntity.set(link.target, []);
     byEntity.get(link.target)!.push(link);
