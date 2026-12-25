@@ -1,0 +1,81 @@
+.exp-lab {
+  container-type: inline-size;
+  min-width: 0;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
+}
+.exp-lab h3 { font-size: 15px; font-weight: 600; }
+.exp-lab small { display: block; margin: 7px 0; color: var(--rs-muted); font-size: 12px; line-height: 1.65; }
+.exp-lab :is(.exp-buttons, .exp-tools, .exp-kinds) {
+  display: flex; align-items: center; gap: 8px; flex-wrap: wrap; min-width: 0;
+}
+.exp-lab .exp-tools { justify-content: space-between; gap: 12px; }
+.exp-paste { margin-block: 14px; padding: 16px; background: var(--rs-alt); border: 1px solid var(--rs-rule); border-radius: 10px; }
+.exp-paste-grid { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 3fr); gap: 18px; }
+.exp-paste-grid > div > .exp-tools { min-height: 26px; margin-bottom: 9px; font-weight: 600; }
+.exp-paste-grid .ant-select { width: 166px; font-weight: 400; }
+.exp-paste-grid textarea.ant-input { font-family: Consolas, 'Microsoft YaHei', monospace; line-height: 22px; font-size: 13px; tab-size: 12; overflow: auto; }
+.exp-paste-grid .rs-table { max-height: 190px; background: var(--rs-surface); }
+.exp-lab .exp-paste-grid .rs-table :is(th,td) { padding: 4px 10px; font-size: 12px; }
+.exp-paste-grid .exp-placeholder { border: 1px dashed var(--rs-rule); border-radius: 8px; background: var(--rs-surface); min-height: 186px; padding: 20px; display: grid; place-content: center; text-align: center; color: var(--rs-muted); }
+.exp-paste-foot { border-top: 1px solid var(--rs-rule); margin-top: 5px; padding-top: 12px; font-size: 12px; color: var(--rs-muted); }
+.exp-paste-foot .exp-buttons { margin-left: auto; }
+@container (max-width: 790px) {
+  .exp-paste-grid { grid-template-columns: minmax(0, 1fr); gap: 8px; }
+  .exp-paste-grid .exp-placeholder { min-height: 80px; }
+}
+.exp-lab .exp-raw { margin: 12px 0 18px; }
+.exp-lab .exp-raw summary { cursor: pointer; color: var(--rs-accent); font-weight: 500; }
+.exp-lab .exp-raw :is(.rs-table, .ant-pagination) { margin-top: 10px; }
+.exp-lab .rs-table :is(th,td) { padding: 9px 12px; }
+.exp-lab .rs-table th:first-child { width: 155px; }
+.exp-lab .exp-layout {
+  display: grid; grid-template-columns: 244px minmax(0, 1fr); gap: 22px;
+  border-top: 1px solid var(--rs-rule); padding-top: 20px;
+}
+.exp-lab .exp-settings {
+  display: flex; flex-direction: column; min-width: 0; gap: 6px;
+  border-right: 1px solid var(--rs-rule); padding-right: 20px;
+}
+.exp-lab .exp-settings :is(label, h4) { font-weight: 500; margin-top: 10px; }
+.exp-lab .exp-metric {
+  display: grid; grid-template-columns: 88px minmax(0, 1fr); gap: 6px; padding-block: 6px;
+  border-bottom: 1px solid var(--rs-rule);
+}
+.exp-lab .exp-metric div:first-child { grid-column: 1 / -1; }
+.exp-lab .exp-metric .ant-select { min-width: 0; }
+.exp-lab .exp-kinds { padding: 4px; background: var(--rs-alt); border-radius: 8px; gap: 2px; }
+.exp-lab .exp-kinds button {
+  display: flex; align-items: center; gap: 5px; color: var(--rs-muted);
+  padding: 5px 9px; border-radius: 5px; white-space: nowrap;
+}
+.exp-lab .exp-kinds button[aria-pressed="true"] {
+  color: var(--rs-accent); background: var(--rs-surface); box-shadow: 0 1px 4px #1220401c;
+}
+.exp-lab .exp-kinds button:hover { color: var(--rs-accent); }
+.exp-lab .exp-plot { min-width: 0; }
+.exp-lab .exp-plot :is(.rs-empty,.rs-warning,.exp-range) { margin-top: 12px; }
+.exp-lab .exp-canvas {
+  margin: 12px 0 18px; overflow: auto; max-height: 68vh;
+  background: #fff; border: 1px solid var(--rs-rule); border-radius: 9px;
+}
+.exp-lab .exp-canvas svg { max-width: none; display: block; }
+.exp-lab .exp-range { font-size: 12px; color: var(--rs-muted); }
+.exp-lab .exp-comparison { margin-bottom: 10px; }
+.exp-lab .exp-comparison .ant-select { width: 134px; }
+.exp-lab .exp-gain { color: #0b7769; font-weight: 600; }
+.exp-lab .exp-loss { color: #b14238; font-weight: 600; }
+.dark .exp-lab .exp-gain { color: #62d8ab; }
+.dark .exp-lab .exp-loss { color: #ffa69e; }
+.exp-lab .exp-caption { margin-top: 16px; padding: 15px 17px; border-radius: 9px; background: var(--rs-alt); }
+.exp-lab .exp-caption h3 small { display: inline; font-weight: 400; margin-left: 6px; }
+.exp-lab .exp-caption p { line-height: 1.85; margin-top: 9px; }
+@container (max-width: 900px) {
+  .exp-lab .exp-layout { grid-template-columns: minmax(0, 1fr); gap: 18px; }
+  .exp-lab .exp-settings {
+    display: grid; grid-template-columns: repeat(auto-fit, minmax(min(205px, 100%), 1fr));
+    column-gap: 12px; border: 0; padding: 0;
+  }
+  .exp-lab .exp-settings > :not(.exp-metric) { grid-column: 1 / -1; }
+}

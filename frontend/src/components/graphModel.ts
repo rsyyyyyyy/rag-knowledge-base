@@ -18,9 +18,14 @@ export interface Paper {
   favorite: boolean; read: boolean; version_id?: string;
 }
 export type Node = {id: string; kind: Kind; label: string; description: string};
+const authorLabels = { first: '第一作者', co_first: '共同第一作者', corresponding: '通讯作者' };
+type AuthorRole = keyof typeof authorLabels;
 export type Link = {
   id: string; source: string; target: string; label: string; kind: string;
   directed?: boolean; proof?: Source; examples?: Source[]; detail?: string;
+  question?: string; question_origin?: string;
+  author_roles?: AuthorRole[];
+  method_role?: 'proposed';
 };
 type Edge = {
   id: string; from: string; to: string; kind: string; details: string[];
@@ -75,8 +80,20 @@ export function prepare(result: Network) {
   }));
   nodes.push(...(result.entities ?? []));
   const index = new Map(nodes.map(n => [n.id, n]));
-  const links: Link[] = (result.links ?? []).map(e => ({ ...e, directed: e.kind !== 'authored' }));
-  const pairs: Link[] = result.edges.map(e => ({
+  const links: Link[] = (result.links ?? [])
+    .filter(e => papers.has(e.source) && index.has(e.target) && !papers.has(e.target))
+    .map(e => {
+      if (e.kind !== 'authored') return { ...e, directed: true };
+      // Older graph responses only provide the byline. Never infer correspondence from position.
+      const first = papers.get(e.source)?.authors?.[0]?.trim().toLowerCase();
+      const roles: AuthorRole[] = e.author_roles ??
+        (first && first === index.get(e.target)?.label.trim().toLowerCase() ? ['first'] : []);
+      return { ...e, directed: false, author_roles: roles,
+        label: roles.map(role => authorLabels[role]).join(' / ') || '署名作者' };
+    });
+  const coreIds = new Set(papers.keys());
+  for (const e of links) if (e.kind !== 'mentions') coreIds.add(e.target);
+  const pairs: Link[] = result.edges.filter(e => papers.has(e.from) && papers.has(e.to) && e.from !== e.to).map(e => ({
     id: e.id || [e.from, e.kind, e.to].join(':'), source: e.from, target: e.to, kind: e.kind,
     label: relationNames[e.kind] || e.kind, directed: ['citation', 'improves', 'compares'].includes(e.kind),
     proof: e.proof, examples: e.examples, detail: e.details.join('、'),
@@ -117,7 +134,7 @@ export function prepare(result: Network) {
       adjacent.get(id)!.push(e);
     }
   }
-  return { papers, index, nodes, pairs, links, all, linkIndex, adjacent };
+  return { papers, index, nodes, coreIds, pairs, links, all, linkIndex, adjacent };
 }
 export type Model = ReturnType<typeof prepare>;
 export type View = 'network' | 'papers' | 'timeline';
@@ -145,27 +162,40 @@ function groupPairs(links: Link[]) {
 }
 export function matches(model: Model, n: Node, query: string) {
   const p = model.papers.get(n.id);
-  return compact([n.label, n.description, p?.filename, p?.doi, ...(p?.authors || []), ...(p?.tags || [])].join(' ')).includes(compact(query));
+  const questions = n.kind === 'problem' ? model.adjacent.get(n.id)?.map(e => e.question) : [];
+  return compact([n.label, n.description, ...(questions ?? []), p?.filename, p?.doi,
+    ...(p?.authors || []), ...(p?.tags || [])].join(' ')).includes(compact(query));
 }
 
 export function sliceGraph(model: Model, opts: {
   view: View; kinds: Kind[]; relation: string; year: string; selectedIds: string[] | null;
-  focus: string; highlight: string[]; showMentions: boolean;
+  focus: string; highlight: string[]; showMentions: boolean; showAllAuthors?: boolean;
 }) {
   const { view, kinds, relation, year, selectedIds, focus, highlight, showMentions } = opts;
   const allowed = new Set([...model.papers.values()].filter(p =>
     (!year || String(p.year ?? 'unknown') === year) && (!selectedIds || selectedIds.includes(p.id))).map(p => p.id));
-  const scope = (e: Link) => allowed.has(e.source) && (!model.papers.has(e.target) || allowed.has(e.target));
-  const direct = model.pairs.filter(e => ['citation','contrast','improves','compares'].includes(e.kind));
-  const candidates = (view === 'papers' ? model.pairs :
-    [...model.links.filter(e => kinds.includes(model.index.get(e.target)!.kind) && (showMentions || e.kind !== 'mentions')), ...direct]).filter(scope);
+  // Filter the paper-author edge, not the person: roles can differ between publications.
+  const scope = (e: Link) => allowed.has(e.source) && (!model.papers.has(e.target) || allowed.has(e.target))
+    && (e.kind !== 'authored' || opts.showAllAuthors || !!e.author_roles?.length);
+  // Count each concept once, and only if a paper in *this* scope establishes
+  // its role. An off-screen paper must not promote a mention into a result.
+  const facts = model.links.filter(e => e.kind !== 'mentions' && scope(e));
+  const authorIds = new Set(facts.filter(e => e.kind === 'authored').map(e => e.target));
+  const counts = Object.fromEntries(Object.keys(types).map(k => [k, 0])) as Record<Kind, number>;
+  counts.paper = allowed.size;
+  for (const id of new Set(facts.map(e => e.target))) counts[model.index.get(id)!.kind]++;
+  // The citation atlas owns bibliographic links. A focused Q&A result may
+  // still point to its source using the explicit highlight path below.
+  const direct = model.pairs.filter(e => ['contrast','improves','compares'].includes(e.kind) && scope(e));
+  const candidates = view === 'papers' ? model.pairs.filter(scope) :
+    [...facts.filter(e => kinds.includes(model.index.get(e.target)!.kind)), ...direct];
   const filters = [...new Set(candidates.map(e => e.kind))];
   const valid = filters.includes(relation) ? relation : '';
   const wanted = new Set(highlight);
   let links = candidates.filter(e => !valid || e.kind === valid);
   if (view === 'papers' && !valid && !highlight.length) links = groupPairs(links);
   if (highlight.length) {
-    links = model.all.filter(e => wanted.has(e.id) && scope(e));
+    links = model.all.filter(e => wanted.has(e.id) && e.kind !== 'mentions' && scope(e));
   } else if (focus) {
     const neighbors = new Set(links.filter(e => e.source === focus || e.target === focus).map(e => other(e, focus)));
     links = links.filter(e => e.source === focus || e.target === focus ||
@@ -173,17 +203,41 @@ export function sliceGraph(model: Model, opts: {
   }
   const ids = new Set<string>();
   if (highlight.length) {
-    for (const id of highlight) if (model.index.has(id) && (!model.papers.has(id) || allowed.has(id))) ids.add(id);
-  } else if (focus && (!model.papers.has(focus) || allowed.has(focus))) ids.add(focus);
-  else if (!valid) for (const id of allowed) ids.add(id);
+    for (const id of highlight) if (allowed.has(id)) ids.add(id);
+  } else if (focus) {
+    if (allowed.has(focus)) ids.add(focus);
+  } else if (!valid) for (const id of allowed) ids.add(id);
   links.forEach(e => { ids.add(e.source); ids.add(e.target); });
-  // Keep both ends of a relation together when the entire library will not fit.
-  const visible = ids.size <= 65 ? [...ids] : [...new Set([
-    ...(focus && ids.has(focus) ? [focus] : []), ...links.flatMap(e => [e.source, e.target]), ...ids,
-  ])].slice(0, 65);
-  const visibleSet = new Set(visible);
-  const visibleNodes = visible.map(id => model.index.get(id)!);
-  const visibleLinks = links.filter(e => visibleSet.has(e.source) && visibleSet.has(e.target)).slice(0, 110);
-  return { nodes: visibleNodes, links: visibleLinks, filters, valid, allowed,
-    limited: visibleNodes.length < ids.size || visibleLinks.length < links.length };
+  // Reserve both endpoints together when limiting the graph. Never strand
+  // a concept by cutting off the edge that would have introduced it.
+  const visible = new Set<string>();
+  const visibleLinks: Link[] = [];
+  if (ids.size <= 65 && links.length <= 110) {
+    ids.forEach(id => visible.add(id));
+    visibleLinks.push(...links);
+  } else {
+    if (focus && ids.has(focus)) visible.add(focus);
+    // On dense maps preserve question-to-paper links before filling remaining
+    // space with methods, datasets or authors of the first paper.
+    const ranked = [...links].sort((a, b) => Number(b.kind === 'addresses') - Number(a.kind === 'addresses'));
+    for (const link of ranked) {
+      if (visibleLinks.length === 110) break;
+      const extra = Number(!visible.has(link.source)) + Number(!visible.has(link.target));
+      if (visible.size + extra > 65) continue;
+      visible.add(link.source);
+      visible.add(link.target);
+      visibleLinks.push(link);
+    }
+    for (const id of ids) if (visible.size < 65 && allowed.has(id)) visible.add(id);
+  }
+  const limited = visible.size < ids.size || visibleLinks.length < links.length;
+  const nodes = [...visible].map(id => model.index.get(id)!);
+  // Mentions are an overlay. They cannot supply neighbours, influence the
+  // layout, consume a primary edge slot, or add a new node to a focused map.
+  const mentions = view !== 'network' || valid ? [] : model.links.filter(e =>
+    e.kind === 'mentions' && visible.has(e.source) && visible.has(e.target)
+    && (!highlight.length || wanted.has(e.id)));
+  const mentionCount = Math.min(mentions.length, 110 - visibleLinks.length);
+  if (showMentions) visibleLinks.push(...mentions.slice(0, mentionCount));
+  return { nodes, links: visibleLinks, filters, valid, allowed, counts, authorIds, mentionCount, limited };
 }

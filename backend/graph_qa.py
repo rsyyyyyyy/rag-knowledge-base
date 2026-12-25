@@ -68,9 +68,21 @@ def _paper_label(p):
     return Path(p.get("filename") or "").stem or p["title"]
 
 
+def _author_roles(question):
+    roles = set()
+    for match in re.finditer(r"(?:(共同|并列|联合|共|co[- ])\s*)?(?:第一作者|一作(?!者)|first[- ]authors?)", question, re.I):
+        roles.add("co_first")
+        if not match[1]:
+            roles.add("first")
+    if re.search(r"通[讯信]作者|corresponding authors?", question, re.I):
+        roles.add("corresponding")
+    return roles
+
+
 def _facts(graph):
     papers = {p["id"]: _paper_label(p) for p in graph["papers"]}
     entities = {e["id"]: e for e in graph.get("entities", [])}
+    linked_questions = set()
     for link in graph.get("links", []):
         a, b = link["source"], link["target"]
         if a not in papers or b not in entities:
@@ -81,14 +93,21 @@ def _facts(graph):
         if proof and (proof.get("id") != a or not proof.get("excerpt")):
             continue
         category = "limitation" if link["kind"] == "limitation" else entities[b]["kind"]
+        subject = entities[b]["label"]
+        if link["kind"] == "addresses" and link.get("question"):
+            subject = link["question"]
+            linked_questions.add(a)
         yield dict(id=link["id"], a=a, b=b, kind=link["kind"], category=category,
-                   text=f'{papers[a]} · {link["label"]} · {entities[b]["label"]}', sources=[proof] if proof else [])
+                   author_roles=link.get("author_roles", []),
+                   text=f'{papers[a]} · {link["label"]} · {subject}', sources=[proof] if proof else [])
     # Cached extraction describes one paper. Do not invent an edge for a note.
     for paper, notes in graph.get("insights", {}).items():
         if paper not in papers:
             continue
         for note in notes:
             kind, proof = note["kind"], note.get("proof")
+            if kind == "problem" and paper in linked_questions:
+                continue
             if kind not in NOTE_LABEL or not proof or proof.get("id") != paper or not proof.get("excerpt"):
                 continue
             yield dict(id=None, a=paper, b=paper, kind=kind, category=kind, sources=[proof],
@@ -129,9 +148,11 @@ def _select(graph, request):
             named.add(request.focus_id)
     docs = named & papers
     subjects = named & entities.keys()
-    categories = {kind for kind, regex in KINDS.items() if re.search(regex, q, re.I)}
+    roles = _author_roles(q)
+    categories = {"author"} if roles else {kind for kind, regex in KINDS.items() if re.search(regex, q, re.I)}
     citations = re.search(r"引用|被引|参考文献|cite", q, re.I)
-    shared = re.search(r"共同|相同|同一|共享|共用|共有|哪些论文可以对比", q)
+    # “共同第一作者” is a role on one byline, not a requirement to appear in multiple papers.
+    shared = not roles and re.search(r"共同|相同|同一|共享|共用|共有|哪些论文可以对比", q)
     mentions = re.search(r"提及|提到|涉及|出现|mention", q, re.I)
     use = re.search(r"使用|用到|用了|采用|训练|评测|评估|实验|use[ds]?|evaluat", q, re.I)
     baseline = re.search(r"基线|对照|baseline", q, re.I)
@@ -145,7 +166,7 @@ def _select(graph, request):
         return [f for f in pairs if f["kind"] == "citation" and
                 (len(docs) != 1 or f["b" if incoming else "a"] in docs)]
 
-    relation_query = not subjects and re.search(r"关系|关联|联系|共同点|共性|related|relationship", q, re.I)
+    relation_query = not roles and not subjects and re.search(r"关系|关联|联系|共同点|共性|related|relationship", q, re.I)
     if relation_query:
         # A shared entity must play the same role in both papers. In particular,
         # evaluating a baseline is not the same as using it in a proposed model.
@@ -166,6 +187,8 @@ def _select(graph, request):
 
     links = [f for f in facts if f["category"] != "pair" and
              (not docs or f["a"] in docs or shared and len(docs) == 1)]
+    if roles:
+        links = [f for f in links if f["kind"] != "authored" or roles.intersection(f["author_roles"])]
     if not mentions:
         links = [f for f in links if f["kind"] != "mentions"]
     if use and not baseline:

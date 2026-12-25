@@ -32,6 +32,26 @@
 .gc-problem { --gc-color: var(--gc-problem); }
 .gc-metric { --gc-color: var(--gc-metric); }
 .gc-author { --gc-color: var(--gc-author); }
+.gc-method-box { cursor: grab; }
+.gc-scroll { overflow: hidden auto; scrollbar-gutter: stable; scrollbar-width: thin; }
+.gc-method-border {
+  stroke: color-mix(in srgb, var(--gc-method) 45%, var(--rs-rule));
+  fill: var(--rs-surface); stroke-width: 1.3;
+}
+.gc-method-border.gc-emphasis { stroke: var(--gc-method); stroke-width: 2; }
+.gc-method-box text { font-size: 12px; fill: var(--rs-muted); }
+.gc-method-title, .gc-baseline-toggle, .gc-chip { cursor: pointer; }
+.gc-method-title text { fill: var(--rs-text, var(--rs-muted)); font-weight: 600; }
+.gc-method-title:hover text { fill: var(--rs-accent); }
+.gc-baseline-toggle { color: var(--rs-muted); }
+.gc-baseline-toggle rect { fill: var(--rs-alt); }
+.gc-baseline-toggle:hover rect, .gc-baseline-toggle.gc-emphasis rect { fill: var(--rs-tint); stroke: var(--rs-accent); }
+.gc-chip rect { fill: color-mix(in srgb, var(--gc-method) 10%, var(--rs-surface)); }
+.gc-chip text { fill: color-mix(in srgb, var(--gc-method) 76%, #0a1931); font-weight: 600; }
+.dark .gc-chip text { fill: var(--gc-method); }
+.gc-chip.gc-baseline rect { fill: var(--rs-alt); stroke: var(--rs-rule); stroke-dasharray: 4 2; }
+.gc-chip.gc-baseline text { fill: var(--rs-muted); font-weight: 500; }
+.gc-chip.gc-emphasis rect { stroke: var(--gc-method); stroke-width: 1.5; }
 .gc-empty {
   display: grid;
   height: 100%;
@@ -82,7 +102,7 @@
 .gc-tip strong, .gc-tip p {
   display: -webkit-box;
   -webkit-box-orient: vertical;
-  -webkit-line-clamp: 2;
+  -webkit-line-clamp: 4;
   overflow: hidden;
 }
 .gc-tip p { color: var(--rs-muted); -webkit-line-clamp: 3; margin-top: 3px; }

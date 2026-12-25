@@ -55,7 +55,8 @@ export function NoteEditor({ draft, onClose, onSaved }: {
   </Modal>;
 }
 
-export default function ResearchNotes({ onPreview, onEdit, refresh }: {
+export default function ResearchNotes({ onPreview, onEdit, refresh, onWrite }: {
+  onWrite: (note: Note) => void;
   onPreview: (source: Source, group: Source[]) => void; onEdit: (draft: Draft | Note) => void; refresh: number;
 }) {
   const [query, setQuery] = useState('');
@@ -136,6 +137,7 @@ export default function ResearchNotes({ onPreview, onEdit, refresh }: {
             <EvidenceList sources={current.sources} onPreview={source => onPreview(source, current.sources)} />
             <div className="mt-4 flex flex-wrap gap-2">
               <Button size="small" type="primary" onClick={() => onEdit(current)}>编辑</Button>
+              {current.kind === 'writing' && <Button size="small" onClick={() => onWrite(current)}>继续写作</Button>}
               <ExportButtons {...current} />
               <Popconfirm title="删除这篇笔记？" description="原论文和 PDF 标注会保留。" okText="删除" cancelText="取消"
                 onConfirm={() => discard(note)}>

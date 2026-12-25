@@ -2,10 +2,10 @@ import { API_BASE_URL, type Source } from './api';
 
 export type AnalysisMode = 'compare' | 'review' | 'gaps';
 export type AnalysisMethod = 'model' | 'compatible' | 'local';
-export type NoteKind = AnalysisMode | 'answer' | 'annotation' | 'manual' | 'visual';
+export type NoteKind = AnalysisMode | 'answer' | 'annotation' | 'manual' | 'visual' | 'writing';
 export const kindNames: Record<NoteKind, string> = {
   compare: '论文对比', review: '文献综述', gaps: '创新点分析',
-  answer: '问答', annotation: '原文标注', manual: '随笔', visual: '图表解读',
+  answer: '问答', annotation: '原文标注', manual: '随笔', visual: '图表解读', writing: '学术写作',
 };
 
 export interface Draft {
@@ -87,8 +87,15 @@ export async function removeNote(note: NoteSummary) {
 }
 
 export async function exportResearch(title: string, markdown: string, sources: Source[], format: 'docx' | 'md') {
-  const res = await researchRequest('/export', payload({ title, markdown, sources, format }));
-  const url = URL.createObjectURL(await res.blob());
+  const prepared = format === 'docx' && /mermaid|latex|tikz/.test(markdown)
+    ? (await import('../components/manuscriptFigures')).prepareWordFigures(markdown, title)
+    : { markdown, images: [] };
+  const res = await researchRequest('/export', payload({ title, markdown: prepared.markdown, sources, format }));
+  let file = await res.blob();
+  if (prepared.images.length) {
+    file = await (await import('./figurePng')).addWordImages(file, prepared.images);
+  }
+  const url = URL.createObjectURL(file);
   const link = document.createElement('a');
   link.href = url;
   link.download = title.replace(/[\\/:*?"<>|]/g, '_').slice(0, 100) + '.' + format;

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { lazy, Suspense, useEffect, useRef, useState } from 'react';
 import { Button, Input, Modal, Select, Spin, message } from 'antd';
 import { Icon } from '@iconify/react';
 import { getDocuments, getSourcePdfVersion, type Document, type Source } from '../services/api';
@@ -11,12 +11,15 @@ import { ResearchModelSettings } from './ResearchModelSettings';
 import { useResearchModels } from './useResearchModels';
 import './research.css';
 
+const AcademicStudio = lazy(() => import('./AcademicStudio'));
+
 const tabs = [
   ['compare', '论文对比', 'solar:chart-square-linear'],
   ['review', '文献综述', 'solar:document-text-linear'],
   ['gaps', '创新点分析', 'solar:lightbulb-bolt-linear'],
   ['graph', '知识图谱', 'solar:share-circle-linear'],
   ['recommendations', '论文推荐', 'solar:compass-linear'],
+  ['writing', '学术写作', 'solar:pen-new-square-linear'],
   ['notes', '科研笔记', 'solar:notebook-linear'],
 ] as const;
 type Tab = typeof tabs[number][0];
@@ -81,6 +84,8 @@ function Comparison({ report, onPreview }: { report: Report; onPreview: Preview 
 export default function ResearchWorkspace({ active, scope, onOpen, onEdit, onLibrary, onSearchOnline,
   notesRefresh, libraryRefresh }: Props) {
   const [tab, setTab] = useState<Tab>('compare');
+  const [writingOpened, setWritingOpened] = useState(false);
+  const [writingNote, setWritingNote] = useState<Note>();
   const [docs, setDocs] = useState<Document[]>([]);
   const [selected, setSelected] = useState<string[]>([]);
   const [topic, setTopic] = useState('');
@@ -141,6 +146,7 @@ export default function ResearchWorkspace({ active, scope, onOpen, onEdit, onLib
     return () => { stopped = true; window.clearTimeout(timer); };
   }, [active, reload, libraryRefresh]);
   function changeTab(next: Tab) {
+    if (next === 'writing') setWritingOpened(true);
     setTab(next);
     setReference(null);
     pane.current?.scrollTo({ top: 0 });
@@ -212,7 +218,7 @@ export default function ResearchWorkspace({ active, scope, onOpen, onEdit, onLib
           <h2 className="text-xl font-semibold tracking-tight">科研工作台</h2>
           <div className="flex flex-wrap items-center gap-3 text-xs text-slate-500 dark:text-slate-400">
             <button className="rs-text-button" onClick={onLibrary}>返回知识库</button>
-            {mode ? <span>可检索 {available.length} 篇</span> :
+            {mode || tab === 'writing' ? <span>可检索 {available.length} 篇</span> :
               <button className="rs-text-button" onClick={() => changeTab('compare')}>去对比 · 已选 {selected.length} 篇 →</button>}
           </div>
         </div>
@@ -227,7 +233,7 @@ export default function ResearchWorkspace({ active, scope, onOpen, onEdit, onLib
           <Spin size="small" /> 正在检索原文并生成{kindNames[running]}，可切换工具继续阅读。
           <Button size="small" onClick={() => request.current?.abort()}>停止等待</Button>
         </div>}
-        {error && <p role="alert" className="my-3 text-sm text-red-600">{error}</p>}
+        {mode && error && <p role="alert" className="my-3 text-sm text-red-600">{error}</p>}
         {mode && <>
           <section aria-label="分析设置" className="rs-surface">
             <p className="mb-4 text-sm text-slate-600 dark:text-slate-300">{guidance[mode]}</p>
@@ -302,7 +308,7 @@ export default function ResearchWorkspace({ active, scope, onOpen, onEdit, onLib
           </section>}
         </>}
         {(tab === 'graph' || tab === 'recommendations') && active &&
-          <ResearchDiscovery key={libraryRefresh} mode={tab} selectedIds={selected} onSelect={toggle}
+          <ResearchDiscovery libraryRefresh={libraryRefresh} library={available} mode={tab} selectedIds={selected} onSelect={toggle}
             onAnalyze={(next, ids, subject) => {
               setSelected(ids);
               if (subject !== undefined) setTopic(subject.slice(0, 300));
@@ -314,7 +320,15 @@ export default function ResearchWorkspace({ active, scope, onOpen, onEdit, onLib
               if (doc) onOpen(doc);
               else { message.info('文献列表正在更新，请稍后再试。'); setReload(r => r + 1); }
             }} />}
-        {tab === 'notes' && active && <ResearchNotes onEdit={onEdit} onPreview={preview} refresh={notesRefresh} />}
+        {writingOpened && <div hidden={tab !== 'writing'}>
+          <Suspense fallback={<Spin />}>
+            <AcademicStudio docs={docs} selected={selected} onSelect={setSelected} topic={topic} onTopic={setTopic}
+              models={models} onEdit={onEdit} onPreview={preview} active={active && tab === 'writing'}
+              note={writingNote} onClosePreview={() => setReference(null)} />
+          </Suspense>
+        </div>}
+        {tab === 'notes' && active && <ResearchNotes onEdit={onEdit} onPreview={preview} refresh={notesRefresh}
+          onWrite={note => { setWritingNote({ ...note }); changeTab('writing'); }} />}
       </div>
     </div>
     {active && reference && <ReferencePanel file={reference} onClose={() => setReference(null)} />}

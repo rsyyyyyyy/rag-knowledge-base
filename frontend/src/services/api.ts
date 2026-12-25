@@ -471,6 +471,7 @@ export const chat = async (
 
 // 流式智能问答
 export interface OnlinePaper {
+  provider?: 'OpenAlex' | 'arXiv' | 'Crossref';
   id: string;
   title: string;
   year: number | null;

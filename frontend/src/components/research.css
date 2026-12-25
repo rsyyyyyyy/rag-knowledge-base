@@ -130,3 +130,19 @@
   .rs-fields { grid-template-columns: minmax(0, 1fr); gap: 8px; }
   .rs-tabs { gap: 3px 12px; }
 }
+
+/* Leave room for the manuscript and experiment controls on narrow screens. */
+@media (max-width: 767px) {
+  [data-workspace="research"] { flex-direction: column; }
+  [data-workspace="research"] > aside { width: 100%; flex: 0 0 auto; }
+  [data-workspace="research"] > aside > div { padding: 6px 10px; }
+  [data-workspace="research"] > aside > div > :first-child {
+    display: flex; justify-content: space-around; gap: 4px; margin: 0;
+  }
+  [data-workspace="research"] > aside > div > :first-child button {
+    justify-content: center; margin: 0; padding: 8px 2px; font-size: 13px; white-space: nowrap;
+  }
+  [data-workspace="research"] > aside > div > :not(:first-child) { display: none; }
+  .rs-tabs { margin-bottom: 14px; gap: 0 14px; }
+  .rs-tabs button { padding-block: 7px; font-size: 13px; }
+}

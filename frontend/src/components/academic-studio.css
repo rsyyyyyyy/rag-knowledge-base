@@ -1,0 +1,91 @@
+.aw { container-type: inline-size; font-size: 14px; min-width: 0; }
+.aw [hidden] { display: none !important; }
+.aw button:disabled { cursor: not-allowed; opacity: .6; }
+.aw-nav,.aw-between,.aw-row,.aw-switch,.aw-actions {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 8px;
+}
+.aw-nav,.aw-between { justify-content: space-between; }
+.aw-nav { margin-bottom: 16px; }
+.aw-switch { gap: 3px; padding: 3px; background: var(--rs-surface); border: 1px solid var(--rs-rule); border-radius: 10px; }
+.aw-switch button {
+  display: inline-flex; align-items: center; justify-content: center; gap: 6px; border-radius: 7px;
+  min-height: 32px; padding: 5px 14px; color: var(--rs-muted); font-weight: 500;
+}
+.aw-switch button[aria-pressed="true"] { color: white; background: #225cdb; box-shadow: 0 1px 2px #102f9926; }
+.aw-switch button:not([aria-pressed="true"]):hover { color: var(--rs-accent); background: var(--rs-alt); }
+.aw-layout { display: grid; align-items: start; grid-template-columns: minmax(298px, 31%) minmax(0, 1fr); gap: 18px; }
+.aw-fine,.aw-footer { font-size: 12px; line-height: 1.65; color: var(--rs-muted); }
+.aw-controls { padding: 20px; display: flex; flex-direction: column; gap: 16px; }
+.aw-controls label, .aw-layout h3 { font-size: 14px; line-height: 1.5; font-weight: 600; }
+.aw-group { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.aw-group:has(#aw-input) { margin-bottom: 15px; }
+.aw-group textarea { resize: vertical; }
+.aw-task { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; }
+.aw-task:not(.aw-half) button:nth-last-child(-n+2) { margin-top: 4px; border-style: dashed; }
+.aw-task.aw-half { grid-template-columns: 1fr 1fr; }
+.aw-task button {
+  color: var(--rs-muted); border: 1px solid var(--rs-rule); border-radius: 7px;
+  line-height: 1.4; padding: 8px 0; font-size: 13px;
+}
+.aw-task button:hover, .aw-task button[aria-pressed="true"] { color: var(--rs-accent); border-color: var(--rs-accent); }
+.aw-task button[aria-pressed="true"] { background: var(--rs-tint); font-weight: 600; }
+.aw-model { border-top: 1px solid var(--rs-rule); padding-top: 15px; }
+.aw-actions .ant-btn { height: 36px; flex: 1; padding-inline: 9px; }
+.aw-actions .ant-btn-primary { flex: 1.5; }
+.aw-output { min-height: 590px; display: flex; flex-direction: column; overflow-wrap: anywhere; }
+.aw-head { margin-bottom: 18px; padding-bottom: 15px; border-bottom: 1px solid var(--rs-rule); }
+.aw-head h3 { font-size: 16px; }
+.aw-title.ant-input { color: inherit; font-size: 21px; font-weight: 600; padding: 6px 0; margin-bottom: 12px; }
+.aw-editor.ant-input { font-size: 14px; line-height: 1.85; }
+.aw-blank { max-width: 370px; margin: auto; display: grid; justify-items: center; padding: 30px 4px 70px; text-align: center; gap: 14px; }
+.aw-blank svg { padding: 14px; width: 58px; height: 58px; background: var(--rs-tint); border-radius: 16px; color: var(--rs-accent); }
+.aw-blank h3 { font-size: 17px; }
+.aw-blank p { font-size: 14px; color: var(--rs-muted); line-height: 1.85; }
+.aw-copy { flex: 1; margin-bottom: 20px; min-width: 0; }
+.aw-copy .rs-reading { max-width: none; }
+@media (prefers-reduced-motion:no-preference) {
+  .aw-copy .aw-filled { animation: aw-fill 2s ease-out; }
+}
+@keyframes aw-fill {
+  from { background:var(--rs-tint); color:var(--rs-accent); }
+}
+.aw-suggestion { padding: 16px; background: var(--rs-alt); border: 1px solid var(--rs-rule); border-radius: 10px; margin-bottom: 16px; }
+.aw-suggestion strong { color: var(--rs-accent); font-size: 13px; }
+.aw-suggestion-body { max-height: 44vh; overflow-y: auto; }
+.aw-refs { margin-bottom: 16px; font-size: 13px; line-height: 1.7; }
+.aw-refs p { margin-top: 6px; }
+.aw-footer { border-top: 1px solid var(--rs-rule); padding-top: 14px; margin-top: auto; }
+.aw-code { margin: 10px 0; padding: 14px; font-size: 13px; line-height: 1.7; background: var(--rs-alt); border-radius: 8px; overflow: auto; max-height: 340px; }
+.aw-flow { display: flex; flex-direction: column; margin-bottom: 18px; border: 1px solid var(--rs-rule); border-radius: 10px; overflow: hidden; }
+.aw-flow-bar { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; padding: 10px 12px; background: var(--rs-surface); border-bottom: 1px solid var(--rs-rule); color: var(--rs-muted); font-size: 12px; }
+.aw-flow-bar .aw-row { margin-left: auto; justify-content: flex-end; }
+.aw-flow-percent { text-align: center; min-width: 38px; font-variant-numeric: tabular-nums; }
+.aw-flow-canvas { display: flex; min-height: 0; overflow: auto; overscroll-behavior: contain; background: radial-gradient(#dae4f3 .85px, transparent 1px) 0 0 / 18px 18px #f9fbff; cursor: grab; user-select: none; }
+.aw-flow-canvas:active { cursor: grabbing; }
+.aw-flow-canvas > svg { flex: none; max-width: none; margin: auto; }
+.aw-flow-dialog { width: 100%; height: 100dvh; max-width: none; max-height: none; margin: 0; padding: 0; border: 0; }
+.aw-flow-dialog::backdrop { background: #14274680; }
+.aw-flow-dialog .aw-flow { height: 100%; margin: 0; border: 0; border-radius: 0; }
+.aw-flow-dialog .aw-flow-canvas { flex: 1; }
+.aw-flow-dialog .aw-flow-bar { padding: 14px 20px; }
+.aw-paper-figure { margin: 16px auto; break-inside: avoid; }
+.aw-paper-figure button { display: block; width: 100%; padding: 4px; cursor: zoom-in; background: white; border: 1px solid var(--rs-rule); border-radius: 10px; }
+.aw-paper-figure button:hover, .aw-paper-figure button:focus-visible { border-color: #82a8ed; }
+.aw-paper-figure svg { display: block; max-width: 100%; max-height: 70vh; height: auto; margin: auto; }
+.aw-paper-figure span { display: block; padding: 0 8px 5px; text-align: right; color: #2055cb; font-size: 12px; }
+@media print {
+  .aw-paper-figure button { border: none; }
+  .aw-paper-figure span { display: none; }
+}
+@container (max-width: 820px) {
+  .aw-layout { grid-template-columns: minmax(0, 1fr); }
+  .aw-output { min-height: 360px; }
+  .aw-blank { padding: 20px 4px; }
+  .aw-switch button { font-size: 13px; padding: 6px; }
+}
+.aw-controls .aw-actions { position: sticky; bottom: 0; padding-block: 8px; margin-block: -8px; z-index: 2; background: var(--rs-surface); }
+@container (max-width: 400px) {
+  .aw-switch { width: 100%; }
+  .aw-switch button { flex: 1; padding-inline: 0; white-space: nowrap; }
+  .aw-layout .aw-controls { padding: 14px; }
+}

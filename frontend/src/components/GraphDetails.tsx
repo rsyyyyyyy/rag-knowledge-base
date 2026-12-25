@@ -3,11 +3,32 @@ import { useEffect, useState } from 'react';
 import { getDocumentProfile, type ReadingArtifact, type Source } from '../services/api';
 import type { Props } from './ResearchDiscovery';
 import { isClue, other, paperName, samePair, types, type Link, type Model, type Network, type Paper } from './graphModel';
+import { buildTimeline } from './researchTimeline';
 
 type DetailProps = {
   model: Model; data: Network; id: string; tools: Props; inspect: (id: string) => void;
-  focus: (id: string) => void; ask: (question: string) => void; scope: Set<string>;
+  focus: (id: string) => void; ask: (question: string) => void; scope: Set<string>; visibleMentions: Set<string>;
+  timeline?: boolean;
+  showAllAuthors: boolean;
 };
+
+const origins: Record<string, string> = {
+  explicit: '原文提问', objective: '原文研究目标', challenge: '原文所述难点',
+  local: '原文归纳', insight: 'AI 提炼', profile: '文献卡片',
+};
+
+const methodRoles = [['proposed', '本文提出'], ['uses', '本文采用'], ['compares', '对比基线'], ['mentions', '仅提及']] as const;
+
+function ProblemText({ link, tools }: {link: Link; tools?: Props}) {
+  const source = link.proof;
+  return <div className="kg-note kg-question">
+    <strong>研究问题</strong> · {origins[link.question_origin ?? ''] ?? '原文依据'}
+    <p>{link.question}</p>
+    {tools && source && <button className="kg-text" onClick={() => tools.onPreview(source)}>
+      核对原句{source.page_index != null && ' · 第 ' + (source.page_index + 1) + ' 页'} ↗
+    </button>}
+  </div>;
+}
 
 function SourceButton({ source, tools }: { source: Source; tools: Props }) {
   return <button type="button" className="kg-source" onClick={() => tools.onPreview(source)}>
@@ -16,7 +37,7 @@ function SourceButton({ source, tools }: { source: Source; tools: Props }) {
   </button>;
 }
 
-function PaperNotes({ paper, data, tools }: { paper: Paper; data: Network; tools: Props }) {
+function PaperNotes({ paper, data, tools, problems }: { paper: Paper; data: Network; tools: Props; problems: Link[] }) {
   const [artifact, setArtifact] = useState<ReadingArtifact | null>(null);
   useEffect(() => {
     if (!paper.version_id) return;
@@ -28,8 +49,10 @@ function PaperNotes({ paper, data, tools }: { paper: Paper; data: Network; tools
   }, [paper.id, paper.version_id]);
   const notes = data.insights?.[paper.id] ?? [];
   return <>
+    {problems.map(link => <ProblemText key={link.id} link={link} tools={tools} />)}
+    {!problems.length && <p className="kg-muted">未找到可核实的研究问题。可选择此论文进行 AI 提炼。</p>}
     {([
-      ['problem', '研究问题', 'research_question'], ['method', '核心方法', 'methodology'],
+      ['method', '核心方法', 'methodology'],
       ['contribution', '创新点', null], ['result', '实验结果', 'findings'], ['limitation', '局限性', 'limitations'],
     ] as const).map(([id, label, facet]) => {
       const cached = notes.find(n => n.kind === id);
@@ -41,7 +64,7 @@ function PaperNotes({ paper, data, tools }: { paper: Paper; data: Network; tools
         {source && <button className="kg-text" onClick={() => tools.onPreview(source)}>核对原句{source.page_index != null && ' · 第 ' + (source.page_index + 1) + ' 页'} ↗</button>}
       </div>;
     })}
-    {!notes.length && !artifact && <p className="kg-muted">勾选论文后可用「AI 提炼」补充有原文依据的研究问题、方法、创新点与结果。</p>}
+    {!notes.length && !artifact && problems.length > 0 && <p className="kg-muted">可用「AI 提炼」补充方法、创新点与结果。</p>}
   </>;
 }
 
@@ -53,7 +76,7 @@ function Relation({ edge, model, tools, inspect }: {edge: Link; model: Model; to
     mentions: '原文出现此名称，尚不足以确认实际使用。',
     shared: '两篇正文都提及了这些名称。下方原句核对首个术语，不能据此判断引用或实际使用。',
     common: '两篇均有使用同一数据集的依据。比较数值前，请核对任务、数据划分和指标定义。',
-    author: '作者姓名相同，尚未核实身份。', authored: '依据文献作者字段，可能有同名作者。',
+    author: '作者姓名相同，尚未核实身份。', authored: '作者按姓名匹配，可能存在同名作者。',
     topic: '标题、标签和摘要或开篇正文存在关键词重合。', citation: '参考文献区匹配到库内唯一 DOI 或完整题名。箭头指向被引论文。',
     semantic: '按论文正文向量的相似程度估算，仅供探索，不能据此判断引用、方法继承或实验结论。',
   };
@@ -68,7 +91,7 @@ function Relation({ edge, model, tools, inspect }: {edge: Link; model: Model; to
       {alternatives.filter(e => !isClue(e)).map(e =>
         <button key={e.id} className="rs-tag" onClick={() => inspect(e.id)}>{e.label}{e.directed && (e.source === edge.source ? ' ↓' : ' ↑')}</button>)}
     </div>}
-    {edge.detail && <p>{edge.detail}</p>}
+    {edge.question ? <ProblemText link={edge} /> : edge.detail && <p>{edge.detail}</p>}
     {cautions[edge.kind] && <p className="kg-muted">{cautions[edge.kind]}</p>}
     {edge.examples && ['improves','compares','contrast'].includes(edge.kind) &&
       <p className="kg-muted">AI 判断，已定位原句。请对照两篇原文核实关系。</p>}
@@ -82,17 +105,47 @@ function Relation({ edge, model, tools, inspect }: {edge: Link; model: Model; to
   </>;
 }
 
-export default function GraphDetails({ model, data, id, tools, inspect, focus, ask, scope }: DetailProps) {
+function AuthorProfile({ model, links, inspect }: {model: Model; links: Link[]; inspect: (id: string) => void}) {
+  const byline = links.filter(e => e.kind === 'authored');
+  const { groups } = buildTimeline(model, new Set(byline.map(e => e.source)), 'topic');
+  return <>
+    <p className="kg-muted">列出当前范围内的全部同名署名，含普通合著。研究方向来自这些论文的原文。</p>
+    <h4>研究方向</h4>
+    {groups.length ? <div className="kg-actions">
+      {groups.map(g => <button key={g.id} className="rs-tag" onClick={() => inspect(g.id)}>
+        {g.label} · {g.papers.length} 篇
+      </button>)}
+    </div> : <p className="kg-muted">暂无可核实的研究方向。</p>}
+    <h4>参与论文 · {byline.length} 篇</h4>
+    {byline.map(e => {
+      const p = model.papers.get(e.source)!;
+      return <div className="kg-overview" key={e.id}>
+        <div className="kg-row">
+          <button onClick={() => inspect(p.id)}>{paperName(p)}</button><span>{p.year ?? '年份未知'}</span>
+        </div>
+        <p className="kg-muted">{p.title}</p>
+        <button className="kg-text" onClick={() => inspect(e.id)}>{e.label} · 查看依据 ›</button>
+      </div>;
+    })}
+  </>;
+}
+
+export default function GraphDetails({ model, data, id, tools, inspect, focus, ask, scope, visibleMentions, timeline, showAllAuthors }: DetailProps) {
   const node = model.index.get(id);
   const edge = model.linkIndex.get(id);
   const paper = model.papers.get(id);
-  const adjacent = (model.adjacent.get(id) ?? []).filter(e => scope.has(e.source) && (!model.papers.has(e.target) || scope.has(e.target)));
+  const adjacent = (model.adjacent.get(id) ?? []).filter(e => scope.has(e.source)
+    && (!paper || e.kind !== 'authored' || showAllAuthors || e.author_roles?.length)
+    && (!model.papers.has(e.target) || scope.has(e.target)) && (e.kind !== 'mentions' || visibleMentions.has(e.id)));
   const clues = adjacent.filter(isClue);
-  const relations = adjacent.filter(e => !isClue(e));
+  const methods = paper ? adjacent.filter(e => model.index.get(e.target)?.kind === 'method'
+    && methodRoles.some(([kind]) => kind === e.kind)) : [];
+  const relations = adjacent.filter(e => !isClue(e) && !methods.includes(e));
   const related = adjacent.filter(e => e.kind !== 'mentions');
   const papers = [...new Set(related.map(e => e.source))];
   const concepts = adjacent.filter(e => !model.papers.has(e.target) && e.kind !== 'authored' && e.kind !== 'mentions');
   const topics = concepts.filter(e => model.index.get(e.target)?.kind === 'topic');
+  const problems = related.filter(e => e.kind === 'addresses' && e.question);
   if (edge) return <Relation edge={edge} model={model} tools={tools} inspect={inspect} />;
   if (!node) {
     const hubs = model.nodes.filter(n => ['topic','dataset'].includes(n.kind)).map(n => ({
@@ -100,16 +153,25 @@ export default function GraphDetails({ model, data, id, tools, inspect, focus, a
     })).filter(item => item.total > 1).sort((a, b) => b.total - a.total);
     return <>
       <h3>研究概览</h3>
-      <p className="kg-muted">点节点看关联，点连线查原文。双击节点可聚焦，拖动节点可调整位置。</p>
+      <p className="kg-muted">{timeline ? '点击论文查看详情，点击归组依据核对原文。发表先后不代表技术继承。'
+        : '点节点看关联，点连线查原文。双击节点可聚焦，拖动节点可调整位置。'}</p>
       {!!hubs.length && <h4>共同研究方向与数据集</h4>}
       {hubs.slice(0, 5).map(({ n, total }) => <button className="kg-row" key={n.id} onClick={() => inspect(n.id)}>
         <i style={{background:types[n.kind][1]}} /> <b>{n.label}</b><span>{total} 篇 ›</span>
       </button>)}
-      <h4>范围内文献 · {scope.size}</h4>
-      {[...model.papers.values()].filter(p => scope.has(p.id)).map(p => <div key={p.id} className="kg-row">
-        <input type="checkbox" aria-label={'选择 ' + p.filename} checked={tools.selectedIds.includes(p.id)} onChange={() => tools.onSelect(p.id)} />
-        <button onClick={() => inspect(p.id)} title={p.title}>{paperName(p)}</button><span>{p.year ?? '年份未知'}</span>
-      </div>)}
+      <h4>论文与研究问题 · {scope.size} 篇</h4>
+      {[...model.papers.values()].filter(p => scope.has(p.id)).map(p => {
+        const problem = model.adjacent.get(p.id)?.find(e => e.kind === 'addresses' && e.question);
+        return <div key={p.id} className="kg-overview">
+          <div className="kg-row">
+            <input type="checkbox" aria-label={'选择 ' + p.filename} checked={tools.selectedIds.includes(p.id)} onChange={() => tools.onSelect(p.id)} />
+            <button onClick={() => inspect(p.id)} title={p.title}>{paperName(p)}</button><span>{p.year ?? '年份未知'}</span>
+          </div>
+          {problem ? <button className="kg-question-link" title="查看问题与原文依据" onClick={() => inspect(problem.id)}>
+            {problem.question} <span>›</span>
+          </button> : <span className="kg-muted">研究问题待核实</span>}
+        </div>;
+      })}
     </>;
   }
   return <>
@@ -118,15 +180,36 @@ export default function GraphDetails({ model, data, id, tools, inspect, focus, a
     <h3>{node.label}</h3>
     {paper ? <>
       <p>{paper.title}</p>
-      <p className="kg-muted">{[paper.year, paper.authors.join('、')].filter(Boolean).join(' · ')}</p>
+      <p className="kg-muted">{[paper.year, ...adjacent.filter(e => e.kind === 'authored')
+        .map(e => model.index.get(e.target)?.label)].filter(Boolean).join(' · ')}</p>
       <div className="kg-actions">
         <Button type="primary" size="small" onClick={() => tools.onOpen(paper.id)}>阅读原文</Button>
         <Button size="small" onClick={() => tools.onSelect(id)}>{tools.selectedIds.includes(id) ? '取消选择' : '加入对比'}</Button>
       </div>
       {topics.length > 0 && <p>研究方向 · {topics.map(e => model.index.get(e.target)?.label).join('、')}</p>}
-      <PaperNotes key={id} paper={paper} data={data} tools={tools} />
+      {methods.length > 0 && <>
+        <h4>技术方法 · {methods.length}</h4>
+        {methodRoles.map(([kind, label]) => {
+          const items = methods.filter(e => (e.method_role || e.kind) === kind);
+          if (!items.length) return null;
+          return <section key={kind} aria-label={label}>
+            <p className="kg-muted mb-1">{label} · {items.length}</p>
+            <div className="kg-actions">
+              {items.map(e => <button key={e.id} type="button" className="rs-tag"
+                title={'查看' + label + '的原文依据'} onClick={() => inspect(e.id)}>
+                {model.index.get(e.target)?.label}{e.proof?.page_index != null && ' · 第 ' + (e.proof.page_index + 1) + ' 页'}
+              </button>)}
+            </div>
+          </section>;
+        })}
+      </>}
+      <PaperNotes key={id} paper={paper} data={data} tools={tools} problems={problems} />
     </> : <>
-      <p className="kg-muted">{node.description}</p>
+      {node.kind === 'author' ? <AuthorProfile model={model} links={related} inspect={inspect} /> :
+      problems.length ? problems.map(link => <div key={link.id}>
+        <button className="kg-text" onClick={() => inspect(link.source)}>{model.index.get(link.source)?.label} ›</button>
+        <ProblemText link={link} tools={tools} />
+      </div>) : <p className="kg-muted">{node.description}</p>}
       {node.kind === 'dataset' && <button className="kg-text" onClick={() => ask('哪些论文使用了 ' + node.label + ' 数据集？')}>查询使用依据 →</button>}
       {papers.length > 0 && papers.length <= 6 && <div className="kg-actions">
         {papers.length >= 2 && <Button size="small" type="primary" onClick={() => tools.onAnalyze('compare', papers, node.label)}>对比 {papers.length} 篇</Button>}
@@ -141,8 +224,8 @@ export default function GraphDetails({ model, data, id, tools, inspect, focus, a
         </details>}
     </>}
     <button className="kg-text" onClick={() => tools.onSearchOnline(paper?.title || node.label)}>联网扩展相关论文 ↗</button>
-    <h4>关联与依据 · {relations.length}</h4>
-    {relations.map(e => <button key={e.id} className="kg-row" onClick={() => inspect(e.id)}>
+    {node.kind !== 'author' && (!methods.length || !!relations.length) && <h4>关联与依据 · {relations.length}</h4>}
+    {node.kind !== 'author' && relations.map(e => <button key={e.id} className="kg-row" onClick={() => inspect(e.id)}>
       <b>{model.index.get(other(e, id))?.label}</b>
       <span>{e.kind === 'citation' && e.target === id ? '被引用' : e.label}{e.proof?.page_index != null && ' · p.' + (e.proof.page_index + 1)} ›</span>
     </button>)}

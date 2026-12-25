@@ -6,7 +6,9 @@ import type { ChatThread, ChatTurn, DocumentOutlineItem, DocumentViewResponse, P
 import { ChatModelPicker } from './components/ChatModelPicker';
 import { useChatModels } from './components/useChatModels';
 import { getCitedSources, getSourcePdfVersion } from './services/api';
-import OnlinePaperSearch, { type OnlinePaperAttachment } from './components/OnlinePaperSearch';
+import OnlinePaperSearch from './components/OnlinePaperSearch';
+import { OnlinePaperProvider } from './components/OnlinePaperActions';
+import type { OnlinePaperAttachment } from './components/onlinePaperFlow';
 import ReferenceSources, { ReferencePanel, type ReferenceFile } from './components/ReferenceSources';
 import { chatStream, listChatThreads, createChatThread, getChatThread, renameChatThread, deleteChatThread, parseFileOnly, getDocumentFileUrl, getDocumentView, getDocumentOutline, getDocumentAnnotations, createDocumentAnnotation, deleteDocumentAnnotation, getDocuments, uploadDocument, reindexDocument, replaceDocument, getFolders, createFolder, renameFolder, deleteFolder, batchOperateDocuments, searchDocuments, updateDocumentAccess, toggleDocumentFavorite, enrichDocumentMetadata, updateDocumentMetadata } from './services/api';
 import DocumentSummaryPanel, { type SummaryControls } from './components/DocumentSummaryPanel';
@@ -1201,6 +1203,32 @@ function App() {
     setActiveTab('ask');
   };
 
+  const refreshAfterOnlineImport = () => {
+    setLibraryRefresh(value => value + 1);
+    void getDocuments().then(setDocuments).catch(() => {});
+  };
+
+  const attachOnlinePaper = (attachment: OnlinePaperAttachment, notice?: string) => {
+    setChatAttachment(attachment);
+    setActiveTab('ask');
+    if (notice) message.info(notice);
+  };
+
+  const startPaperReading = (attachment: OnlinePaperAttachment, notice?: string) => {
+    const start = () => {
+      if (chatInFlightRef.current || historyLoading || isLoading) return;
+      applyChatThread(null);
+      attachOnlinePaper(attachment, notice);
+    };
+    if (inputValue.trim() || chatAttachment || pendingAttachmentFile) {
+      Modal.confirm({
+        title: '新建对话阅读这篇论文？',
+        content: '当前对话中的未发送草稿和附件会被清除。已保存的历史对话不受影响。',
+        okText: '清除草稿并新建', cancelText: '保留草稿', onOk: start,
+      });
+    } else start();
+  };
+
   const handleRenameChatThread = async () => {
     const title = threadName.trim();
     if (!renamingThread || historyLoading || isLoading || chatInFlightRef.current) return;
@@ -1526,7 +1554,7 @@ function App() {
         </div>
       </header>
 
-      <div className="flex min-h-0 flex-1 overflow-hidden">
+      <div className="flex min-h-0 flex-1 overflow-hidden" data-workspace={activeTab}>
         {/* 左侧：导航菜单 */}
         <aside className={`w-64 flex-col border-r border-gray-200 dark:border-slate-800 bg-white dark:bg-slate-900 md:min-w-[16rem] shadow-sm ${activeTab === 'ask' && referenceFile ? 'hidden lg:flex' : 'flex'}`}>
           <div className="p-4 flex-1 overflow-y-auto hide-scrollbar space-y-6">
@@ -1649,11 +1677,14 @@ function App() {
           {researchScope && (
             <div className={activeTab === 'research' ? 'flex min-h-0 min-w-0 flex-1' : 'hidden'}>
               <React.Suspense fallback={<p className="p-6" role="status">正在加载科研工作台…</p>}>
-                <ResearchWorkspace active={activeTab === 'research'} scope={researchScope}
-                  onOpen={doc => void openDocumentInViewer(doc)}
-                  onEdit={setNoteDraft} notesRefresh={notesRefresh} libraryRefresh={libraryRefresh}
-                  onLibrary={() => setActiveTab('knowledge')}
-                  onSearchOnline={query => { setOnlineQuery(query); setOnlinePaperSearchOpen(true); }} />
+                <OnlinePaperProvider active={activeTab === 'research'} chatBusy={historyLoading || isLoading}
+                  onAttach={startPaperReading} onImport={refreshAfterOnlineImport}>
+                  <ResearchWorkspace active={activeTab === 'research'} scope={researchScope}
+                    onOpen={doc => void openDocumentInViewer(doc)}
+                    onEdit={setNoteDraft} notesRefresh={notesRefresh} libraryRefresh={libraryRefresh}
+                    onLibrary={() => setActiveTab('knowledge')}
+                    onSearchOnline={query => { setOnlineQuery(query); setOnlinePaperSearchOpen(true); }} />
+                </OnlinePaperProvider>
               </React.Suspense>
             </div>
           )}
@@ -1815,6 +1846,10 @@ function App() {
                       <div className="mx-2 mb-1 mt-1 flex w-fit max-w-[calc(100%-1rem)] items-center gap-2 rounded-lg border border-slate-200 bg-slate-50 px-2 py-1 text-xs dark:border-slate-700 dark:bg-slate-800">
                         <Icon icon="solar:document-text-linear" className="shrink-0 text-base text-slate-500" aria-hidden="true" />
                         <span className="min-w-0 truncate" title={chatAttachment.filename}>{chatAttachment.filename}</span>
+                        {chatAttachment.basis && <span className="shrink-0 text-brand-700 dark:text-brand-400">
+                          {chatAttachment.basis === 'abstract' ? '仅摘要'
+                            : chatAttachment.text.length > 30000 ? 'PDF 前 3 万字' : '临时 PDF'}
+                        </span>}
                         {chatAttachment.inLibrary && <span className="hidden shrink-0 text-slate-500 sm:inline dark:text-slate-400">已入库</span>}
                         {chatAttachment.sourceUrl && <a href={chatAttachment.sourceUrl} target="_blank" rel="noreferrer"
                           className="shrink-0 text-brand-600 underline dark:text-brand-400">来源</a>}
@@ -2504,11 +2539,8 @@ function App() {
 
       <OnlinePaperSearch key={onlineQuery} initialQuery={onlineQuery}
         open={onlinePaperSearchOpen} onClose={() => setOnlinePaperSearchOpen(false)}
-        onAttach={attachment => { setChatAttachment(attachment); setActiveTab('ask'); }}
-        onImport={() => {
-          setLibraryRefresh(value => value + 1);
-          void getDocuments().then(setDocuments).catch(() => {});
-        }} />
+        chatBusy={historyLoading || isLoading}
+        onAttach={activeTab === 'research' ? startPaperReading : attachOnlinePaper} onImport={refreshAfterOnlineImport} />
       {noteDraft && <NoteEditor draft={noteDraft} onClose={() => setNoteDraft(null)}
         onSaved={() => {
           setNoteDraft(null);

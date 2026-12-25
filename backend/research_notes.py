@@ -36,7 +36,7 @@ class NoteSource(BaseModel):
 class NoteDraft(BaseModel):
     title: str = Field(min_length=1, max_length=200)
     body: str = Field(min_length=1, max_length=100000)
-    kind: Literal["manual", "answer", "annotation", "visual", "compare", "review", "gaps"] = "manual"
+    kind: Literal["manual", "answer", "annotation", "visual", "compare", "review", "gaps", "writing"] = "manual"
     tags: list[str] = Field(default_factory=list, max_length=12)
     sources: list[NoteSource] = Field(default_factory=list, max_length=100)
 

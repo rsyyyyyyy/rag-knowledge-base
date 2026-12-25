@@ -33,6 +33,86 @@ test('keeps isolated papers and distinguishes use from mention',()=>{
   assert.equal(matches(model,model.index.get('dataset'),'mintrec2.0'),true);
 });
 
+function questionMap() {
+  const papers = [...fixture().papers.values()];
+  const entities = [
+    {id:'topic',kind:'topic',label:'多模态意图识别'},
+    {id:'aside',kind:'topic',label:'语音识别'},
+    {id:'issue',kind:'problem',label:'模态不一致'},
+    {id:'asideIssue',kind:'problem',label:'类别不平衡'},
+  ];
+  const links = [
+    ['p1','aside','mentions'], ['p2','asideIssue','mentions'], ['p0','issue','mentions'],
+    ['p0','topic','studies'], ['p1','topic','studies'], ['p1','issue','addresses'],
+    ['p2','topic','mentions'],
+  ].map(([source,target,kind],i) => ({source,target,kind,id:'l'+i,proof:{id:source}}));
+  return prepare({papers,entities,links,edges:[]});
+}
+
+function compareLayers(model, overrides = {}) {
+  const opts = {...defaults,kinds:['paper','topic','problem'],...overrides};
+  const base = sliceGraph(model,opts);
+  const shown = sliceGraph(model,{...opts,showMentions:true});
+  assert.deepEqual(shown.nodes,base.nodes);
+  assert.deepEqual(shown.filters,base.filters);
+  assert.ok(!shown.filters.includes('mentions'));
+  assert.deepEqual(shown.counts,base.counts);
+  assert.deepEqual(shown.links.filter(e=>e.kind!=='mentions'),base.links);
+  const extras = shown.links.filter(e=>e.kind==='mentions');
+  assert.equal(extras.length,base.mentionCount);
+  const ids = new Set(shown.nodes.map(n=>n.id));
+  for (const e of shown.links) assert.ok(ids.has(e.source) && ids.has(e.target));
+  for (const n of shown.nodes) {
+    if (n.kind !== 'paper') assert.ok(base.links.some(e=>e.target===n.id));
+  }
+  return {base, extras:extras.map(e=>e.id)};
+}
+
+test('mention overlays never introduce a topic, a question or a new formal relation',()=>{
+  const model=questionMap();
+  const {base,extras}=compareLayers(model);
+  assert.deepEqual(extras,['l2','l6']);
+  assert.equal(base.counts.topic,1);
+  assert.equal(base.counts.problem,1);
+  assert.deepEqual([...model.coreIds].sort(),['issue','p0','p1','p2','p3','topic']);
+  assert.deepEqual(compareLayers(model,{kinds:['paper','topic']}).extras,['l6']);
+  assert.deepEqual(compareLayers(model,{relation:'studies'}).extras,[]);
+  assert.deepEqual(compareLayers(model,{relation:'mentions'}).base.nodes,base.nodes);
+});
+
+test('selected papers, year, focus and answer restrict both endpoints of a mention',()=>{
+  const model=questionMap();
+  const {base}=compareLayers(model,{selectedIds:['p0','p2']});
+  assert.equal(base.counts.problem,0);
+  assert.equal(base.counts.paper,2);
+  assert.deepEqual(compareLayers(model,{year:'2022'}).base.nodes.map(n=>n.id),['p2']);
+  assert.deepEqual(compareLayers(model,{focus:'p0'}).extras,[]);
+  assert.deepEqual(compareLayers(model,{focus:'p1'}).extras,['l2']);
+  assert.deepEqual(compareLayers(model,{focus:'asideIssue'}).base.nodes,[]);
+  assert.deepEqual(compareLayers(model,{highlight:['p1','p2','l0','aside','l1','asideIssue']}).base.nodes.map(n=>n.id),['p1','p2']);
+  assert.deepEqual(compareLayers(model,{highlight:['p0','p1','issue','l2','l5']}).extras,['l2']);
+});
+
+test('truncation never promotes a mention or leaves a detached concept',()=>{
+  const papers = [...fixture(40).papers.values()];
+  const entities = papers.map((p,i)=>({id:'t'+i,kind:'topic',label:'Topic '+i}));
+  const links = papers.flatMap((p,i)=>[
+    {source:p.id,target:'t'+((i+1)%40),kind:'mentions',id:'m'+i},
+    {source:p.id,target:'t'+i,kind:'studies',id:'s'+i},
+  ]);
+  const {base,extras}=compareLayers(prepare({papers,entities,links,edges:[]}));
+  assert.equal(base.nodes.length,65);
+  assert.ok(base.limited);
+  assert.ok(extras.length);
+  const manyLinks = papers.slice(0,12).flatMap(p => entities.slice(0,12).map(t =>
+    ({source:p.id,target:t.id,kind:'studies',id:p.id+t.id})));
+  manyLinks.push({source:'p0',target:'t39',kind:'studies',id:'last'});
+  const capped = compareLayers(prepare({papers,entities,links:manyLinks,edges:[]})).base;
+  assert.equal(capped.links.length,110);
+  assert.ok(capped.limited);
+  assert.ok(!capped.nodes.some(n=>n.id==='t39'));
+});
+
 test('filters limit endpoints and highlights retain only related facts',()=>{
   const model = fixture();
   assert.equal(sliceGraph(model,{...defaults,year:'2023'}).links.length,0);
