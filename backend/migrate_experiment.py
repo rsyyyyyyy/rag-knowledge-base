@@ -1,4 +1,5 @@
 """One-time local import of the library into an empty, independent experiment."""
+import argparse
 import hashlib
 import json
 from pathlib import Path
@@ -6,14 +7,10 @@ import shutil
 import sqlite3
 from contextlib import closing
 
-from annotations import AnnotationStore
-from catalog import Catalog
 from chat_history import ChatHistory
-from ingest_store import IngestStore
-from research_notes import ResearchNotes
+from experiment_storage import BACKEND, ROOT, create_library
 
-ROOT = Path("F:/rag-kb-experiment")
-SOURCE = Path(__file__).resolve().parent / "data"
+SOURCE = BACKEND / "data"
 USER_TABLES = ("pdf_annotations", "research_notes", "chat_threads", "chat_turns")
 
 
@@ -33,8 +30,7 @@ def fingerprint(db):
 
 def migrate(source, root):
     source = source.resolve(strict=True)
-    root = root.resolve()
-    if root.exists() or root.is_relative_to(source):
+    if root.exists() or root.resolve().is_relative_to(source):
         raise FileExistsError(f"Refusing to merge or overwrite: {root}")
     database = source / "library.sqlite3"
     before = fingerprint(database)
@@ -54,18 +50,15 @@ def migrate(source, root):
         records = old.execute("SELECT kind,position,id,metadata FROM catalog_records").fetchall()
         if not active or set(active) != {r[2] for r in records if r[0] == "documents"}:
             raise RuntimeError("Missing active versions, refusing a partial migration")
-        data = root / "data"
-        uploads = data / "uploads"
-        root.mkdir()
-        uploads.mkdir(parents=True)
-        (root / "chroma").mkdir()
-        target = Catalog(data)
-        target.initialize()
-        store = IngestStore(target)
-        store.initialize()
-        AnnotationStore(target).initialize()
-        ResearchNotes(target).initialize()
-        ChatHistory(target).initialize()
+        # Chat tables are created together on first use. An unused feature has
+        # no rows to copy, but a partially missing schema is not an empty chat.
+        schema = dict(old.execute("SELECT lower(name), type FROM sqlite_schema WHERE type IN ('table', 'view')"))
+        if ("chat_threads" in schema) != ("chat_turns" in schema):
+            raise RuntimeError("Incomplete chat schema in source database")
+        if any(schema[name] != "table" for name in USER_TABLES if name in schema):
+            raise RuntimeError("Unexpected user table type in source database")
+        target, store = create_library(root)
+        uploads = target.directory / "uploads"
         copies = {}
         for key, path in versions.items():
             dest = uploads / path.name
@@ -88,6 +81,9 @@ def migrate(source, root):
                     store._enqueue(db, doc, active[doc])
                 db.execute("INSERT INTO catalog_records VALUES (?,?,?,?)", (kind, pos, doc, raw))
             for table in USER_TABLES:
+                if table not in schema:
+                    counts[table] = 0
+                    continue
                 rows = old.execute(f"SELECT * FROM {table} ORDER BY rowid")
                 columns = [c[0] for c in rows.description]
                 values = rows.fetchall()
@@ -110,4 +106,7 @@ def migrate(source, root):
 
 
 if __name__ == "__main__":
-    print(migrate(SOURCE, ROOT))
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--source", type=Path, default=SOURCE, help="普通库数据目录，默认 backend/data")
+    print("Hierarchical library:", ROOT)
+    print(migrate(parser.parse_args().source, ROOT))

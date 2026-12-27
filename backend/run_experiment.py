@@ -8,8 +8,8 @@ import sqlite3
 import subprocess
 import sys
 
-ROOT = Path("F:/rag-kb-experiment")
-BACKEND = Path(__file__).resolve().parent
+from experiment_storage import BACKEND, ROOT, initialize_empty
+
 PORT = 8003
 
 
@@ -30,7 +30,7 @@ def environment(root):
         """):
             if path and Path(path).resolve().parent != data / "uploads":
                 raise RuntimeError("Document path outside isolated uploads")
-    return dict(os.environ, RAG_DATA_DIR=str(data), RAG_CHROMA_DIR=str(vectors),
+    return dict(os.environ, RAG_EXPERIMENT_ROOT=str(root), RAG_DATA_DIR=str(data), RAG_CHROMA_DIR=str(vectors),
                 RAG_CHILD_SEARCH="1", RAG_REBUILD_CHROMA="0", RAG_AUTO_METADATA="0",
                 VITE_DEV_API_TARGET=f"http://127.0.0.1:{PORT}")
 
@@ -55,6 +55,16 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("service", choices=["backend", "frontend", "prepare", "visuals"])
     args = parser.parse_args()
+    if args.service == "frontend":
+        # The frontend only needs the proxy target. It can start before the database.
+        return subprocess.call(
+            [shutil.which("node") or "node", "node_modules/vite/bin/vite.js",
+             "--host", "127.0.0.1", "--port", "5174", "--strictPort"],
+            cwd=BACKEND.parent / "frontend",
+            env=dict(os.environ, VITE_DEV_API_TARGET=f"http://127.0.0.1:{PORT}"))
+    print("Hierarchical library:", ROOT, flush=True)
+    if args.service == "backend" and not ROOT.exists():
+        initialize_empty(ROOT)
     env = environment(ROOT)
     if args.service == "visuals":
         from catalog import Catalog
@@ -66,18 +76,11 @@ def main():
             print(f"{i}/{len(pending)} {doc}", index.build(doc), flush=True)
         print("Pending:", len(index.pending()))
         return 0
-    if args.service in ("backend", "prepare"):
-        print("Documents, sections, parents, children:", prepare_hierarchy(ROOT))
-        if args.service == "prepare":
-            return 0
-    if args.service == "backend":
-        command = [sys.executable, "run.py", "--local-first", "--port", str(PORT)]
-        cwd = BACKEND
-    else:
-        command = [shutil.which("node") or "node", "node_modules/vite/bin/vite.js",
-                   "--host", "127.0.0.1", "--port", "5174", "--strictPort"]
-        cwd = BACKEND.parent / "frontend"
-    return subprocess.call(command, cwd=cwd, env=env)
+    print("Documents, sections, parents, children:", prepare_hierarchy(ROOT), flush=True)
+    if args.service == "prepare":
+        return 0
+    command = [sys.executable, "run.py", "--local-first", "--port", str(PORT)]
+    return subprocess.call(command, cwd=BACKEND, env=env)
 
 
 if __name__ == "__main__":

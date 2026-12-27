@@ -61,6 +61,43 @@ class ExperimentTest(TestCase):
         with self.assertRaises(RuntimeError):
             environment(self.target)
 
+    def test_migrate_before_first_chat_keeps_other_user_data(self):
+        with self.catalog.connect() as db, db:
+            db.execute("DROP TABLE chat_turns")
+            db.execute("DROP TABLE chat_threads")
+            db.execute("DROP TABLE chat_memory_search")
+            db.execute("DROP TABLE pdf_annotations")
+            db.execute("""INSERT INTO research_notes
+                          (id,title,body,kind,tags,sources,filenames,updated_at,revision)
+                          VALUES ('n','example','retained','manual','[]','[]','','today',1)""")
+        before = digest(self.catalog.path)
+        report = migrate(self.source, self.target)
+        self.assertEqual(before, digest(self.catalog.path))
+        self.assertEqual(report["research_notes"], 1)
+        for key in ("chat_threads", "chat_turns", "pdf_annotations"):
+            self.assertEqual(report[key], 0)
+        catalog = Catalog(self.target / "data")
+        with catalog.connect() as db:
+            self.assertEqual(db.execute("SELECT body FROM research_notes").fetchone(), ("retained",))
+        history = ChatHistory(catalog)
+        self.assertEqual(history.list(), [])
+        self.assertTrue(history.exists(history.create()))
+
+    def test_migration_rejects_incomplete_chat_schema(self):
+        with self.catalog.connect() as db, db:
+            db.execute("DROP TABLE chat_turns")
+        with self.assertRaisesRegex(RuntimeError, "Incomplete chat"):
+            migrate(self.source, self.target)
+        self.assertFalse(self.target.exists())
+
+    def test_migration_rejects_orphaned_turns(self):
+        with self.catalog.connect() as db, db:
+            db.execute("PRAGMA foreign_keys = OFF")
+            db.execute("UPDATE chat_turns SET thread_id='missing'")
+        with self.assertRaisesRegex(RuntimeError, "Invalid destination database"):
+            migrate(self.source, self.target)
+        self.assertFalse((self.target / "migration.json").exists())
+
     def test_rejects_wrong_file_and_missing_database(self):
         self.pdf.write_bytes(b"unexpected")
         with self.assertRaises(ValueError):
