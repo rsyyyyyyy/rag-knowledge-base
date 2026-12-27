@@ -1,3 +1,5 @@
+import { readChatStream, type ChatProgress } from './chatStream';
+
 export const API_BASE_URL = import.meta.env.DEV
   ? '/api'
   : (import.meta.env.VITE_API_BASE_URL || 'http://localhost:8001/api');
@@ -287,6 +289,11 @@ export interface RetrievedDocument extends Document {
 
 // 来源类型
 export interface Source {
+  /** Outline a visual selection without tinting fine strokes in the PDF. */
+  preview_outline?: boolean;
+  object_id?: string;
+  object_kind?: 'figure' | 'table' | 'formula';
+  object_label?: string;
   section_heading?: string;
   section_id?: string | null;
   evidence_id?: string;
@@ -586,6 +593,7 @@ export const chatStream = async (
   attachmentSourceUrl?: string,
   onVerifyingCitations?: () => void,
   model?: string,
+  onProgress?: (progress: ChatProgress) => void,
 ): Promise<void> => {
   const body: Record<string, unknown> = { question, top_k, rag_enabled };
   if (threadId) body.thread_id = threadId;
@@ -608,49 +616,7 @@ export const chatStream = async (
     throw new Error(error?.detail || 'Failed to chat');
   }
 
-  const reader = response.body?.getReader();
-  if (!reader) {
-    throw new Error('No response body');
-  }
-
-  const decoder = new TextDecoder();
-  let buffer = '';
-  let sources: Source[] = [];
-  let finalAnswer: string | undefined;
-
-  while (true) {
-    const { done, value } = await reader.read();
-    if (done) break;
-
-    buffer += decoder.decode(value, { stream: true });
-
-    // 处理接收到的数据
-    const lines = buffer.split('\n');
-    buffer = lines.pop() || '';
-
-    for (const line of lines) {
-      if (!line.trim()) continue;
-
-      const data = JSON.parse(line);
-      if (data.type === 'text' && data.content) {
-        onChunk(data.content);
-      } else if (data.type === 'answer') {
-        finalAnswer = data.content;
-      } else if (data.type === 'verifying_citations') {
-        onVerifyingCitations?.();
-      } else if (data.type === 'sources') {
-        sources = data.sources;
-      } else if (data.type === 'error') {
-        throw new Error(data.message);
-      } else if (data.type === 'end') {
-        onComplete(sources, data.token_usage ?? 0, finalAnswer, data.route);
-        await reader.cancel().catch(() => {});
-        return;
-      }
-    }
-  }
-
-  throw new Error('问答响应意外中断，请重试');
+  return readChatStream(response, onChunk, onComplete, onVerifyingCitations, onProgress);
 };
 
 // 文件夹相关API
@@ -658,10 +624,16 @@ export const chatStream = async (
 // 文件夹类型
 export interface Folder {
   id: string;
+  is_default?: boolean;
   name: string;
   parent_id: string | null;
   created_at: string;
   updated_at: string;
+}
+
+export function defaultFolderOf(folders: Folder[]) {
+  return folders.find(f => !f.parent_id && f.is_default)
+    ?? folders.find(f => !f.parent_id && f.name === '默认文件夹');
 }
 
 // 创建文件夹

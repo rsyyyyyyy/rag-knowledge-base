@@ -32,8 +32,12 @@ export function annotationSession(doc: string, version: string, storage: Storage
           if (!saved) {
             row.saved = await storage.create(doc, version, { note, kind, color, page_index, rects, quote });
           } else {
-            if (saved.note === note && saved.color === color && saved.kind === kind) break;
-            row.saved = await storage.update(doc, saved.id, { note, kind, color });
+            const patch: Partial<AnnotationDraft> = {};
+            if (saved.note !== note) patch.note = note;
+            if (saved.color !== color) patch.color = color;
+            if (saved.kind !== kind) patch.kind = kind;
+            if (!Object.keys(patch).length) break;
+            row.saved = await storage.update(doc, saved.id, patch);
           }
         }
       }
@@ -78,7 +82,7 @@ export function annotationSession(doc: string, version: string, storage: Storage
       rows.set(id, {});
       change(id, { ...draft, id, version_id: version, document_id: doc, created_at: now, updated_at: now });
     },
-    update(id: string, draft: AnnotationDraft) {
+    update(id: string, draft: Partial<Pick<AnnotationDraft, 'note' | 'color' | 'kind'>>) {
       const current = rows.get(id)?.current;
       if (current) change(id, { ...current, ...draft });
     },

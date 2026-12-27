@@ -53,9 +53,19 @@ def prepare_hierarchy(root):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("service", choices=["backend", "frontend", "prepare"])
+    parser.add_argument("service", choices=["backend", "frontend", "prepare", "visuals"])
     args = parser.parse_args()
     env = environment(ROOT)
+    if args.service == "visuals":
+        from catalog import Catalog
+        from visual_index import VisualIndex
+        index = VisualIndex(Catalog(Path(env["RAG_DATA_DIR"])))
+        index.prepare()
+        pending = index.pending()
+        for i, doc in enumerate(pending, 1):
+            print(f"{i}/{len(pending)} {doc}", index.build(doc), flush=True)
+        print("Pending:", len(index.pending()))
+        return 0
     if args.service in ("backend", "prepare"):
         print("Documents, sections, parents, children:", prepare_hierarchy(ROOT))
         if args.service == "prepare":

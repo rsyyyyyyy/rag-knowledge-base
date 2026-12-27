@@ -1,0 +1,18 @@
+[
+  {"id":1,"answer":"Agent-as-a-Judge 完成一次 DevAI 评审的 API 费用为 30.58 美元。","evidence":["Agent-as-a-Judge cost only 30.58 USD in API calls"]},
+  {"id":2,"answer":"两名专家对全部标注步骤计算所得的 Cohen’s κ 为 0.767。","evidence":["Cohen’s 𝜅 of 0.767"]},
+  {"id":3,"answer":"SWE-bench-Live 首次发布的任务来自 93 个不同仓库。","evidence":["spanning 93 repositories"]},
+  {"id":4,"answer":"ASSEBench 覆盖 15 种风险、29 个应用场景。","evidence":["covering 15 risk types across 29 application scenarios"]},
+  {"id":5,"answer":"情景记忆和语义记忆共同构成长时记忆。","evidence":["episodic and semantic memory together form\nlong-term memory"]},
+  {"id":6,"answer":"三种验证范式为 LLM-as-a-Judge、奖励模型和过程奖励模型。","evidence":["three verification paradigms (LLM-as-a-Judge,\nreward models, and process reward models)"]},
+  {"id":7,"answer":"四个维度为技能选择、技能遵循、技能组合和基于技能的反思。","evidence":["skill selection, skill following, skill composition, and skill-grounded reflection"]},
+  {"id":8,"answer":"在具身智能体任务中，OpenAI o1 少样本生成的规则精确率为 95.56%，召回率为 70.96%。","evidence":["OpenAI o1 (few-shot)","95.56% precision and 70.96% recall for embodied agents"]},
+  {"id":9,"answer":"以当前基准提交的时间戳为截止时间，依赖版本的发布时间不得晚于该时刻。","evidence":["valid versions released no\nlater than the current base commit timestamp"]},
+  {"id":10,"answer":"选择聚类数最接近数据集样本总数 10% 的那一层。","evidence":["select the number\nof clusters closest to 10% of the dataset’s size"]},
+  {"id":11,"answer":"使用 Rbest 后，Qwen3.5-4B 得分 24.0，Qwen3.5-9B 得分 32.0。","evidence":["Qwen3.5-4B from 8.0 to 16.0 and Qwen3.5-9B","Using the evolved rubric Rbest further\nimproves performance to 24.0 and 32.0, respectively"]},
+  {"id":12,"answer":"情景记忆会提取并总结任务经验，附上置信度等级。","evidence":["extracts and summarizes lessons learned from the task and assigns a confidence level"]},
+  {"id":13,"answer":"将检索到的 k 个样本及各自的推理链自动组成面向目标样本的少样本 CoT 提示，输入模型 L，让它作为记忆增强评估器作出目标判断。","evidence":["The k shots retrieved from RM, along with their CoTs, are used to automatically construct a few-shot\nCoT prompt tailored to the target shot","This prompt is then input to L, which functions as a memory-augmented evaluator"]},
+  {"id":14,"answer":"中性步骤的价值依赖上下文，常在后续操作中才显现。例如，检索到的证据后来是否被采用、不确定性是否降低，或其他操作是否也足以完成任务。","evidence":["neutral steps is context-dependent and often only becomes evident\nthrough downstream effects","whether the retrieved evidence is\nlater used"]},
+  {"id":15,"answer":"PASS_TO_PASS 表示补丁应用前后均通过，用于检查补丁是否破坏无关功能，防止回归。","evidence":["PASS_TO_PASS transitions: Tests that were both passing before and after the patch is applied","the patch does not break unrelated functionality"]},
+  {"id":16,"answer":"引言给出的总体一致率为 Agent-as-a-Judge 90%、LLM-as-a-Judge 70%。","evidence":["Agent-as-a-Judge aligns more closely with the consensus of our human judges (90%)","as compared to LLM-as-a-Judge (70%) in all cases tested"]}
+]

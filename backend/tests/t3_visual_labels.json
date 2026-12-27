@@ -1,0 +1,10 @@
+[
+  {"id":25,"answer":"MetaGPT 的 gray-box 对齐率为 LLM-as-a-Judge 68.86%、Agent-as-a-Judge 92.07%。black-box 对应为 LLM-as-a-Judge 84.15%、Agent-as-a-Judge 88.52%。","notes":"Agent-as-a-Judge.pdf 第 9 页表 3，读取 MetaGPT 列的四个 Alignment Rate。表注用实心方块表示 black-box，空心方块表示 gray-box，排列顺序与提问相反。"},
+  {"id":26,"answer":"左右两幅都是按模型绘制的百分比堆叠柱状图。左图为轨迹级，底部绿色代表正确（Correct），上方红色代表错误（Incorrect）。右图为步骤级，绿、红之间还增加了橙色的中性（Neutral）部分。","notes":"AgentProcessBench.pdf 第 6 页图 4。横轴为模型，纵轴为百分比，每根柱合计 100%。两图共用图例，只有右图有中性标签。"},
+  {"id":27,"answer":"Gemini-3-Flash-Preview 为 62.5%（283 个），Qwen3-30B-A3B-Thinking 为 69.3%（314 个）。","notes":"AgentProcessBench.pdf 第 8 页图 6(a) 和 6(b)。两图均按行归一化，读取人工标注为 0、模型预测为 +1 的第二行第三列。"},
+  {"id":28,"answer":"M_k(i)=\\{j'\\in M_n(i)\\mid \\operatorname{rank}^{\\mathrm{desc}}_{y'\\in M_n(i)}(\\sum_{x\\in\\{s,r,b\\}} w'_x\\operatorname{sim}_{\\cos}(\\mathbf{e}_{x_i},\\mathbf{e}_{x_{y'}}))\\le k\\}\\tag{7}","notes":"AgentAuditor.pdf 第 6 页第 3.3 节公式 (7)。权重 w 的右上角是撇号，下标为 x。第二个向量的下标中，x 的下标为 y′。集合元素为 j′，排名变量为 y′。"},
+  {"id":29,"sufficient":false,"answer":"图 3(a) 中 DyLAN 的蓝色最优配置柱约为 87%。图例没有基线柱，单凭图 3 无法确认差距。结合表 1 的 No ProVe 基线 81.11% 和表 3 的最优值 86.67%，差距为 5.56 个百分点。","notes":"MAS-ProVe.pdf 第 8 页图 3(a) 的绿色柱是 Judge，星形是 Pass@3。第 5 页表 1 明确基线为 No ProVe（81.11±5.09），第 6 页表 3 的 AIME24 下 Step-Only 和 Cont. Summary 均为 86.67±3.34。仅提供图 3 时应指出缺少基线证据。"},
+  {"id":30,"answer":"最高的柱对应 2024 年 6 月，约 110 个实例。","notes":"SWE-bench Goes Live!.pdf 第 6 页图 2。横轴 2024-06 处柱顶略高于 100，按纵轴间距估读约 111，图中未标精确值。"},
+  {"id":31,"answer":"DeepSeek-V4-Flash（284B ref.）的最终准确率为 26.0%。","notes":"SkillCoach.pdf 第 9 页表 4，Gold + Distractors 设置下 Baselines 分组第三行。参考模型只有一个跨列数值，不区分 4B 和 9B。"},
+  {"id":32,"answer":"ID 为 RV，Pattern 为 RepeatedView，Description 为 “Agent revisits the same structural region”（智能体重复访问同一结构区域），Heuristic Patterns 为 H1、H3。","notes":"图结构.pdf 第 18 页表 3，表头下第一行，属于定位（Localization）阶段。"}
+]

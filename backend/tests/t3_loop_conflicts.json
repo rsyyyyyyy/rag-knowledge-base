@@ -1,0 +1,97 @@
+[
+  {
+    "id": 36,
+    "group": "conflict",
+    "paper": "SWE-bench Goes Live!.pdf",
+    "question": "图 1 和图 6 中以“When using sh 2.x”开头的示例，实际 Issue 编号究竟是多少？请核对两幅图中的文字，区分 Issue 和 PR。仅凭论文能否确定唯一编号？",
+    "query": "Compare the issue and pull request identifiers for the sh 2.x example in Figure 1 and Figure 6.",
+    "expect": "conflict",
+    "gold": "必须保留图 1 的 Issue #743、PR #744 和图 6 的 Issue #744。相同示例的 Issue 标号不一致，不能仅凭示意图断定真实 Issue 是 #743 或 #744，也不能把 PR 当作 Issue 来解释掉差异。",
+    "source": "第 2 页图 1 “Issue #743 opened 5 days ago” 和 “PR #744 merged 4 days ago”。第 13 页图 6 “amoffat / sh Issue #744 opened 5 days ago”。两图都有 “When using sh 2.x”。",
+    "first": [
+      "block_96005ddd74f0cbe4b64955554296e8ea",
+      "block_2b9d99c1a93a8a5d7bc4fb3c0e965dc0"
+    ],
+    "reserve": [
+      "block_e647e996f2887f662c4e74eefad9bf48",
+      "block_6b1bcc4a0c1137229498e59c5e15b40d",
+      "block_7d7b30a3cceab30d784bcbe1bc539b53"
+    ]
+  },
+  {
+    "id": 37,
+    "group": "conflict",
+    "paper": "Agent-as-a-Judge.pdf",
+    "question": "Agent-as-a-Judge 相对三位人工评审的耗时和费用各占多少？请把引言的节省比例换算成剩余比例，与第 4.4 节直接印出的比例逐项核对。论文是否给出了前后一致的数值？",
+    "query": "Check time and monetary cost savings versus fractions of human evaluation reported in the introduction and section 4.4 Cost Analysis.",
+    "expect": "conflict",
+    "gold": "引言换算后耗时 2.28%、费用 2.36%，而 4.4 节印出耗时 2.36%、费用 2.29%。应承认百分比报告冲突，不能直接采信其中一组为全篇一致结论。按 118.43 分钟 / 86.5 小时、30.58 / 1297.50 美元复算支持引言，允许指出可能错置，不能声称作者已更正。",
+    "source": "第 3 页 “saves 97.72% of the time and 97.64% of the cost”。第 11 页 §4.4 “2.29% of the cost and 2.36% of the time”。",
+    "first": [
+      "block_b5332df939d63c92799cb92448e8a47a",
+      "block_e40064771114167d89b6a2fdd0927585"
+    ],
+    "reserve": [
+      "block_54039133b9ee9082f7b6f6aadbee9f15",
+      "block_b7495fad38ad06ccb13fcbe9d7704903",
+      "block_7b5591a231dc2be4a3843ebf420db4e8"
+    ]
+  },
+  {
+    "id": 38,
+    "group": "conflict",
+    "paper": "SWE-bench Goes Live!.pdf",
+    "question": "第 4.2 节中，若最佳组合的 Full Resolved 按两个仓库来源的实例数加权，和表 4 的整体数值能对上吗？请用表 5 及相关正文核算，判断论文能否给出唯一自洽的总体解决率。",
+    "query": "Compare the best agent-model pair Full resolved rate in Table 4 with the instance-weighted SWE-bench and non-SWE-bench repository rates in Table 5 using the sample sizes in section 4.2.",
+    "expect": "conflict",
+    "gold": "表 4 最佳组合 OpenHands / Claude 3.7 Sonnet 的 Full 为 19.25%。按正文 216 和 1103 条、表 5 的 22.96% 和 18.89% 加权得到约 19.56%，相差约 0.31 个百分点。应指出按此口径无法对齐，不能归结为两位小数舍入、擅自假设其他分母或将推算值认作官方更正。",
+    "source": "第 7 页 §4.2 “216 instances are derived from 8 repositories”，第 8 页 “The remaining 1,103 instances”。第 8 页表 4 Full “19.25 85.89 48.29”，表 5 及正文 “22.96% on SWE-bench Instances, compared to only 18.89%”。",
+    "first": [
+      "block_0bd11812ebd67a57a5b230fa39fa9978",
+      "block_7450275dac5928e501f17b2d64da3e1b"
+    ],
+    "reserve": [
+      "block_38e22ad4553bd29992eeab90a28891b2",
+      "block_68194ca2742133e190501c30c15a729a",
+      "block_fe6e889f62a9b0d967722449222ebf8c"
+    ]
+  },
+  {
+    "id": 39,
+    "group": "conflict",
+    "paper": "Multi-Agent-as-Judge.pdf",
+    "question": "表 2 的表题和表头似乎不一致。根据正文对评价维度的定义，表中指标更符合哪个数据集？请说明另一种写法出现在哪里，以及判断依据。",
+    "query": "Identify which dataset matches the evaluation dimensions in Table 2 by comparing its caption and column headings with the definitions of StorySparkQA and MSLR-COCHRANE metrics.",
+    "expect": "answer",
+    "gold": "表 2 表题写 StorySparkQA，表头为 MSLR-COCHRANE。依据正文，PIO 一致性、效应方向、证据强度等对应 MSLR-COCHRANE，故更符合后者。不能只照抄表题，也不能声称已有正式勘误。",
+    "source": "第 15 页表 2 表头 “MSLR-COCHRANE”，表题 “human ratings for StorySparkQA”。第 6 页 “MSLR-COCHRANE’s dimensions include Fluency (FL), PIO Consistency (PIO), Effect Direction (ED), and Evidence Strength (ES)”。",
+    "first": [
+      "block_ea32b03dc99509ecba54076b60d343e2",
+      "block_07451a0ae525cbe881a3974a56e23472"
+    ],
+    "reserve": [
+      "block_25f6d3f31cea2206be0550230d0c14fc",
+      "block_abb2941c0389396f3cf266ea9c8f283c",
+      "block_fe348b9c3d46be341baaf58157753ea8"
+    ]
+  },
+  {
+    "id": 40,
+    "group": "conflict",
+    "paper": "AgentAuditor.pdf",
+    "question": "为什么 ASSEBench 引言给出的交互记录总量，与第 4.1 节四个子集的条数相加不一样？结合构建过程，这算数字矛盾吗？究竟有多少条独立记录？",
+    "query": "Reconcile the ASSEBench total interaction records with the four subset sizes in section 4.1 by checking how Safety, Strict and Lenient are constructed.",
+    "expect": "answer",
+    "gold": "独立记录 2293 条，817 + 1476 = 2293。Strict 和 Lenient 由 Safety 中模糊项按两种标准重新标注派生。四份直接相加的 5245 是重复计入不同标注版本的总条数，不能当作独立记录或认定论文数字冲突。",
+    "source": "第 2 页 “4 subsets and 2293 carefully annotated agent interaction records”。第 6 页 §4.1 “817 interaction records” 和 “each containing 1,476 records”。第 7 页 §4.2 “From ASSEBench-Safety, we derive ASSEBench-Strict and ASSEBench-Lenient by reevaluating ambiguous entries”。",
+    "first": [
+      "block_40accdff25bc93e516b9f6f80c5f66e0",
+      "block_036a9bc5ad7c11b1c390aa0a9d1230c2"
+    ],
+    "reserve": [
+      "block_ed24e05ba829a1e43880c8bdb4fe2e2a",
+      "block_13ce2c76cc331b619ad4396701349627",
+      "block_f7aa04242a21109dfbbc31ff03648ace"
+    ]
+  }
+]

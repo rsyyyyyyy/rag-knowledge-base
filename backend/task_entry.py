@@ -1,4 +1,4 @@
-"""Experimental T0/T1 classifier and deterministic catalog answers."""
+"""Experimental task classification, scope validation and deterministic catalog answers."""
 from collections import Counter
 import json
 from functools import lru_cache
@@ -6,7 +6,7 @@ from pathlib import Path
 import re
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
 from knowledge_search import default_folder_id
 from llm import thinking_options
@@ -37,6 +37,19 @@ class Target(Strict):
     folder_ids: list[str]
 
 
+class SearchQuery(Strict):
+    document_id: str | None
+    query: str = Field(min_length=1, max_length=500, pattern="[a-zA-Z]")
+    keywords: list[str] = Field(min_length=1, max_length=6)
+    section: str | None = Field(default=None, min_length=1, max_length=300)
+
+    @model_validator(mode="after")
+    def check_keywords(self):
+        if any(not word or len(word) > 160 for word in self.keywords):
+            raise ValueError("Invalid search keywords")
+        return self
+
+
 class Classification(Strict):
     type: Literal["T0", "T1", "T2", "T3"]
     question: str = Field(min_length=1, max_length=8000)
@@ -48,7 +61,8 @@ class Classification(Strict):
     action: str | None = None
     reading_range: dict | None = None
     coverage: str | None = None
-    queries: list[dict] | None = None
+    queries: list[SearchQuery] | None = None
+    diversify_documents: bool = False
 
     @model_validator(mode="after")
     def check(self):
@@ -63,6 +77,34 @@ class Classification(Strict):
             return self
         if not self.target:
             raise ValueError("Missing scope")
+        if self.type == "T3":
+            if (keys - {"diversify_documents"} != {"target", "coverage", "queries"}
+                    or self.coverage not in ("global", "per_document") or not self.queries):
+                raise ValueError("Invalid T3 parameters")
+            docs, folders = self.target.document_ids, self.target.folder_ids
+            if ((docs and folders) or any(not k for k in docs + folders)
+                    or len(set(docs + folders)) != len(docs + folders)):
+                raise ValueError("Ambiguous retrieval scope")
+            expected = docs if docs and (self.coverage == "per_document" or len(docs) == 1) else [None]
+            if [q.document_id for q in self.queries] != expected:
+                raise ValueError("Queries do not match the requested document scope")
+            if self.diversify_documents and self.coverage != "global":
+                raise ValueError("Document diversity only applies to global search")
+        if self.type == "T2":
+            if (keys != {"target", "action", "reading_range"}
+                    or self.action not in {"summary", "introduction", "explain", "translate", "compare", "synthesis"}
+                    or not self.reading_range or set(self.reading_range) != {"type", "value"}):
+                raise ValueError("Invalid reading parameters")
+            kind, value = self.reading_range["type"], self.reading_range["value"]
+            if kind == "section":
+                valid = isinstance(value, str) and 0 < len(value.strip()) <= 300
+            elif kind == "page":
+                valid = (isinstance(value, list) and len(value) == 2 and
+                         all(type(x) is int for x in value) and 1 <= value[0] <= value[1])
+            else:
+                valid = kind in ("document", "abstract", "conclusion") and value is None
+            if not valid or any(not x for x in self.target.document_ids + self.target.folder_ids):
+                raise ValueError("Invalid reading range")
         if self.type == "T1":
             if keys != {"target", "fields", "filters"} or not self.fields or set(self.fields) - FIELDS:
                 raise ValueError("Invalid catalog fields")
@@ -88,15 +130,37 @@ def classify(client, model, question, history, snapshot):
                 working_state={key: [x["id"] for x in state.get(key, [])] for key in ("focus", "group")},
                 catalog={"documents": docs, "folders": snapshot["folders"],
                          "complete": not snapshot["catalog_truncated"] and len(snapshot["folders"]) < 100})
-    reply = client.chat.completions.create(
-        model=model, messages=[{"role": "system", "content": prompt()},
-                               {"role": "user", "content": json.dumps(data, ensure_ascii=False)}],
-        response_format={"type": "json_object"}, temperature=0, max_tokens=1800,
-        extra_body=thinking_options(client, model))
-    if not reply.choices:
-        raise ValueError("Empty classification")
-    task = Classification.model_validate_json(reply.choices[0].message.content or "")
-    return task, reply.usage.total_tokens if reply.usage else 0
+    messages = [{"role": "system", "content": prompt()},
+                {"role": "user", "content": json.dumps(data, ensure_ascii=False)}]
+
+    def request_plan(messages):
+        reply = client.chat.completions.create(
+            model=model, messages=messages, response_format={"type": "json_object"},
+            temperature=0, max_tokens=1800, extra_body=thinking_options(client, model))
+        if not reply.choices:
+            raise ValueError("Empty classification")
+        return reply.choices[0].message.content or "", reply.usage.total_tokens if reply.usage else 0
+
+    raw, tokens = request_plan(messages)
+    try:
+        return Classification.model_validate_json(raw), tokens
+    except ValidationError as error:
+        # A multi-part question can lead the model to propose several searches
+        # for one paper. Allow one schema repair, never a change in paper scope.
+        draft = json.loads(raw)
+        if not isinstance(draft, dict) or draft.get("type") != "T3" or draft.get("status") != "ready":
+            raise
+        target = Target.model_validate(draft.get("target"))
+        problems = [{"field": e["loc"], "error": e["msg"]} for e in error.errors()[:5]]
+        feedback = ("请只修正 T3 格式，保留原问题中的所有子问题和原 target。单篇只给一条合并后的"
+                    "英文 query，document_id 必须与目标一致，keywords 最多 6 个。仅当所有子问题都限定"
+                    "在同一节时才填写 section。只返回完整 JSON。校验信息 " + json.dumps(problems))
+        fixed, extra = request_plan(messages + [{"role": "assistant", "content": raw},
+                                               {"role": "user", "content": feedback}])
+        task = Classification.model_validate_json(fixed)
+        if task.type != "T3" or task.status != "ready" or task.target != target:
+            raise ValueError("Changed scope during T3 repair")
+        return task, tokens + extra
 
 
 def visible(service, scope):

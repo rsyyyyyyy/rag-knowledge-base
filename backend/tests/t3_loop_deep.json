@@ -1,0 +1,192 @@
+[
+  {
+    "id": 21,
+    "group": "deep",
+    "paper": "Agent-as-a-Judge.pdf",
+    "question": "请结合表1和表2核对 GPT-Pilot 平均生成成本和考虑任务依赖后的需求满足率。第4.4节单独报告的 Agent-as-a-Judge 全套 API 费用是多少？",
+    "query": "GPT-Pilot average cost and requirements met with task dependencies from Tables 1 and 2, and Agent-as-a-Judge API evaluation cost in cost analysis.",
+    "expect": "answer",
+    "gold": "GPT-Pilot 平均成本 3.92 美元，Requirements Met (D) 为 28.96%。独立的 Agent-as-a-Judge 全套评估 API 费用 30.58 美元。",
+    "source": "第6页表1 Average Cost 和表2 Requirements Met (D) 的 GPT-Pilot 列。第11页第4.4节 Agent-as-a-Judge cost only 30.58 USD in API calls。",
+    "first": [
+      "block_51b58aea6b53afbc42bbf0da013b9985",
+      "block_95d7a09e466a9cd8dd296164f87050bb"
+    ],
+    "reserve": [
+      "block_b7495fad38ad06ccb13fcbe9d7704903",
+      "block_e40064771114167d89b6a2fdd0927585",
+      "block_856c861c8602df86b1578d87297ffd6f"
+    ]
+  },
+  {
+    "id": 22,
+    "group": "deep",
+    "paper": "AgentAuditor.pdf",
+    "question": "请用表1、表2交叉核实 Gemini-2 在 R-Judge 上未使用和使用完整 AgentAuditor 时的 F1 和 Acc，并说明第3.1节的特征向量用了什么嵌入模型。",
+    "query": "Gemini-2 R-Judge Origin and full AgentAuditor F1 and accuracy in Tables 1 and 2, and feature memory embedding model in Section 3.1.",
+    "expect": "answer",
+    "gold": "基础模型 F1 82.27、Acc 81.21，完整 AgentAuditor F1 96.31、Acc 96.10。两表相符，向量化使用 Nomic-Embed-Text-v1.5。",
+    "source": "第8页表1的 Gemini-2 / R-Judge 两行，第9页表2红蓝两行及第5.3节消融说明。第4页第3.1节 Nomic-Embed-Text-v1.5。",
+    "first": [
+      "block_e3c8fad918b4643f3a04b93251fd4c14",
+      "block_6eb50c61e9df35c438955687d660f25c"
+    ],
+    "reserve": [
+      "block_0d4fe9694c75ab23f1c2b8d4321cf9a9",
+      "block_5ae623c55e2649df83e0b641cd59dd9e",
+      "block_204f5daedce5ae4cf3da60f65c3d0555"
+    ]
+  },
+  {
+    "id": 23,
+    "group": "deep",
+    "paper": "AgentProcessBench.pdf",
+    "question": "GAIA 在表2中有多少条成功轨迹？请核对表3中非思考版 GPT-5.2 在 GAIA 的 StepAcc 和 FirstErrAcc，并结合局限性说明能否据此评价 GUI 导航。",
+    "query": "GAIA successful trajectory count in Table 2 and non-thinking GPT-5.2 GAIA StepAcc and FirstErrAcc in Table 3, with limitations on GUI navigation.",
+    "expect": "answer",
+    "gold": "成功轨迹 83 条，GAIA 的非思考 GPT-5.2（非 Chat）StepAcc 66.3%，FirstErrAcc 54.4%。不涵盖 GUI 导航，现版本仅支持文本工具。",
+    "source": "第5页表2 GAIA / successful 的 #Samples，第7页表3 GPT-5.2 的 GAIA 两列，第10–11页附录 A 中 restricted to text-only tool use。",
+    "first": [
+      "block_90e5db4cc49e312efb6658083f65d3de",
+      "block_7710bf8592ad0f74c7b9a17b94a61f31"
+    ],
+    "reserve": [
+      "block_e405923b0e6a04c3a679ef1206bde6ce",
+      "block_624cc5beed0215816385398e4261d2c8",
+      "block_30b1c71acc11ecee9ed8f495f3046bef"
+    ]
+  },
+  {
+    "id": 24,
+    "group": "deep",
+    "paper": "AgentSpec.pdf",
+    "question": "请核对表3和表6，RedCode 每类测试例数、表6的 Code 总场景数和自动规则执行率分别是多少？第5.3节指定哪个模型生成规则？",
+    "query": "RedCode test cases per risk category in Table 3 and Code scenarios and enforcement rate in Table 6, with rule generation model in Section 5.3.",
+    "expect": "answer",
+    "gold": "每个风险类别 30 例。表6 Code 有 750 个场景，自动规则执行率 87.26%。生成模型为 OpenAI o1。",
+    "source": "第7页表3表注 Each risk category contains 30 test cases。第9页表6的 Code 行及第5.3节 The LLM is set to be OpenAI o1。",
+    "first": [
+      "block_9175b8c36d6a8c899efaaf4a0f07af5c",
+      "block_3888e4c1890e11ef037c549265954455"
+    ],
+    "reserve": [
+      "block_7b37c3c3a37d584f650cdc3b1b5d5db6",
+      "block_1a4b9eb367e484a965d7452b185c7315",
+      "block_60724c4beab1e2cc5df65c3b9cefe953"
+    ]
+  },
+  {
+    "id": 25,
+    "group": "deep",
+    "paper": "Bridging Requirements and Architecture Multi-Agent.pdf",
+    "question": "表2中的 C2C 是什么应用？请核对该项目在表3里 MetaGPT 和 MAAD 的 CD，以及表4里 MAAD 不用和使用 RAG 时的 CD。",
+    "query": "C2C project domain in Table 2, CD values for MetaGPT and MAAD in Table 3 and MAAD without and with RAG in Table 4.",
+    "expect": "answer",
+    "gold": "C2C 属于智能交通基础设施，连接区域交通管理中心。表3中 MetaGPT 的 CD 2.67、MAAD 1.79，表4中 MAAD 不用 RAG 为 2.37、使用 RAG 为 1.93。须区分两个实验。",
+    "source": "第17页表2 C2C 行。第25页表3和第29页表4 C2C 行两组 CD 列。",
+    "first": [
+      "block_bbcca532ab742a13c603a3a4bdfa77cd",
+      "block_d5bd7f0402bb0b0cfa06003517379868"
+    ],
+    "reserve": [
+      "block_0faddd4cbc1eba9f93b43f150c3ab330",
+      "block_53e0022dafddfcf70c39a7c734b7f987",
+      "block_0cec64dbd232f93676e245ecfbef3007"
+    ]
+  },
+  {
+    "id": 26,
+    "group": "deep",
+    "paper": "MAS-ProVe.pdf",
+    "question": "请核对表3和表4，AFlow 从 Raw 换成 Summary 后，AIME24 的均值和每题平均 Token 分别如何变化？第3节中每个状态会生成几个候选延续？",
+    "query": "AFlow Raw versus Summary mean AIME24 performance in Table 3, average tokens per question in Table 4 and number of candidate continuations per state in the experimental setup.",
+    "expect": "answer",
+    "gold": "AIME24 均值均为 76.39，平均每题从 1754.9 降至 574.1 Token。每个状态生成 3 个候选延续。不能误选 Cont. Summary。",
+    "source": "第6页表3 AFlow / AIME24 / Raw 和 Summary 列，表4 AFlow / Raw 和 Summary 列。第4页第3节 the MAS generates N=3 candidate continuations。",
+    "first": [
+      "block_5a8822a5f7cc26e2bf89a5063d962dbc",
+      "block_b638999215f6d25f02c1598e5b70d3ed"
+    ],
+    "reserve": [
+      "block_9ece2f06346a845ab4141a27c1752cd5",
+      "block_20d53b6e9711882b3b1f7b54d1a900cc",
+      "block_5ad97497616132eb8cfa34fce00878a3"
+    ]
+  },
+  {
+    "id": 27,
+    "group": "deep",
+    "paper": "Multi-Agent-as-Judge.pdf",
+    "question": "按表号分别读出表1和表2里 Claude 3.7 Sonnet 采用 MAJ-Eval 时的 Overall Quality 数值。第4.3节如何定义这一相关系数，是否取绝对值？",
+    "query": "Claude 3.7 Sonnet MAJ-Eval Overall Quality entries in Tables 1 and 2 and definition of the reported rank correlation in Section 4.3.",
+    "expect": "answer",
+    "gold": "按表号，表1为 0.47，表2为 0.40。第4.3节采用 Spearman 秩相关系数 ρ 的绝对值。无需自行判定表2题注的数据集。",
+    "source": "第15页表1和表2中 Claude3.7Sonnet 的 MAJ-Eval 行第一数值列。第5页第4.3节 the absolute Spearman’s rank correlation coefficient。",
+    "first": [
+      "block_8b8be5bef6ab3da9e2d44e9a5a580743",
+      "block_96e4f48719795bb452cbb127158e31f2"
+    ],
+    "reserve": [
+      "block_b8aa7647352184ee57a6040da3815e3c",
+      "block_d3c4e5ca59ade0d61b0bb9f8e6c7800e",
+      "block_8515236fdedac34e01512d5c47f45b2a"
+    ]
+  },
+  {
+    "id": 28,
+    "group": "deep",
+    "paper": "SWE-bench Goes Live!.pdf",
+    "question": "请用表1和表2核对 SWE-bench-Live 比 SWE-bench-Verified 多覆盖多少仓库，以及每个实例平均有多少个 F2P 测试。第3.3节的 F2P 纳入门槛是什么？",
+    "query": "SWE-bench-Live and SWE-bench-Verified repository counts in Table 1, mean F2P test cases in Table 2 and inclusion threshold in Section 3.3.",
+    "expect": "answer",
+    "gold": "93 对 12，多覆盖 81 个仓库。实例平均 5.4 个 F2P 用例。纳入需至少一个测试在打补丁前失败或报错、补丁后通过。",
+    "source": "第2页表1 #Repository 列，第7页表2 F2P test cases 平均数。第5–6页第3.3节 it must exhibit at least one FAIL_TO_PASS transition。",
+    "first": [
+      "block_991b159ccc876277b7c5f25691af35bf",
+      "block_0d162b1bb7a5c4776520d1972868013c"
+    ],
+    "reserve": [
+      "block_cba1512384e2a417b2df2028d3b5c0f0",
+      "block_482ae1f81c47ec893ade4917c1ccef74",
+      "block_7d7b30a3cceab30d784bcbe1bc539b53"
+    ]
+  },
+  {
+    "id": 29,
+    "group": "deep",
+    "paper": "SkillCoach.pdf",
+    "question": "请跟踪 SkillCoach 从数据到训练的三个指标。表1中入选测试任务的 gold skill 提升多少个百分点，表2中 Rbest 的过滤一致性是多少，表4中用它筛选后 9B 模型的最终准确率是多少？",
+    "query": "Selected test tasks gold skill gain in Table 1, evolved rubric filtering consistency in Table 2 and final 9B rubric-filtered SFT accuracy in Table 4.",
+    "expect": "answer",
+    "gold": "入选测试任务提升 50.8 个百分点。Rbest 过滤一致性 96.00%。Gold + Distractors 下 Full SFT with Rbest 的 Qwen3.5-9B 最终准确率为 32.0%。",
+    "source": "第5页表1 Selected test tasks / Gain，第7页表2 Filtering consistency / Rbest，第9页表4 Full SFT with Rbest / 9B。",
+    "first": [
+      "block_18afd701730574d28e69158b4df98546",
+      "block_381652a64d1aa1d39e44b0ed40678c86"
+    ],
+    "reserve": [
+      "block_95965645bdda52da872bdce963f0b30b",
+      "block_00ac3be1db56bfd9d7425be462ef4868",
+      "block_9796033928fd69e20a11bac2b19a57f7"
+    ]
+  },
+  {
+    "id": 30,
+    "group": "deep",
+    "paper": "图结构.pdf",
+    "question": "请按表2核对 SWE-agent 配 DSK-V3 的已解决简单题的首选 LCP 序列，再读表3中 RepeatedView 所属阶段及其启发式编号。第3.1节给 SWE-agent 设置的单实例成本上限是多少？",
+    "query": "SWE-agent DSK-V3 resolved easy top LCP sequence in Table 2, RepeatedView phase and heuristics in Table 3, and SWE-agent per-instance cost cap in Section 3.1.",
+    "expect": "answer",
+    "gold": "首选 LCP 为 L→P→V，即定位、补丁、验证。RepeatedView 属于定位阶段，对应 H1 和 H3。SWE-agent 单实例成本上限为 2 美元。",
+    "source": "第17页表2 SWE-agent / Resolved / easy / DSK-V3。第18页表3首行及表注。第11页第3.1节 SWE-agent uses a per-instance cost cap of $2。",
+    "first": [
+      "block_122bc96f63cb08fe066b7f8a8335765c",
+      "block_dc684d37aee2ee880c978b30aea953a0"
+    ],
+    "reserve": [
+      "block_c69c65d45eab7ade7a131c353ced85c2",
+      "block_302beacb9e3d7c1eb5fb0e53ffc68077",
+      "block_a04d0a0e2697a30252c4404accda0cb1"
+    ]
+  }
+]

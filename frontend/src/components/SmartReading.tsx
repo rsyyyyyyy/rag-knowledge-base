@@ -2,6 +2,10 @@ import { useEffect, useRef, useState } from 'react';
 import { chapterCard, generateDocumentProfile, getDocumentProfile, getDocumentSections } from '../services/api';
 import type { DocumentStructure, ProfileResponse, SmartCard, Source } from '../services/api';
 import { displayHeading, readableSections, type ReaderEntry } from './readerOutline';
+import { citationRows } from './underlineRows';
+
+export type ReaderPassage = Source & { readingKey?: string };
+type Selection = { activeKey?: string; onSelectPassage: (source: ReaderPassage | null) => void };
 
 const labels: Record<string, string> = {
   summary: '论文概述', keywords: '研究关键词', research_problem: '研究问题', contributions: '核心创新',
@@ -10,12 +14,11 @@ const labels: Record<string, string> = {
 };
 const actionStyle = 'rounded-lg bg-brand-600 px-3 py-2 text-xs font-medium text-white hover:bg-brand-700 disabled:opacity-50';
 
-function Card({ value, chapter, select }: {
-  value: SmartCard; chapter: boolean; select: (source: Source) => void;
+function Card({ value, chapter, activeKey, onSelectPassage }: Selection & {
+  value: SmartCard; chapter: boolean;
 }) {
   const notes = new Map(value.notes.map(note => [note.id, note]));
   return <div className="divide-y divide-slate-200 break-words dark:divide-slate-700">
-    {value.partial && <p className="text-xs text-amber-700 dark:text-amber-300">已过滤未通过引用或格式校验的内容，仅展示能定位原句的要点。</p>}
     {Object.entries(value.fields).filter(([key]) => Object.hasOwn(labels, key)).map(([key, ids]) => (
       <details key={key} open className="group py-2.5 first:pt-0">
         <summary className="flex cursor-pointer list-none items-center gap-2 text-sm font-semibold hover:text-brand-600 [&::-webkit-details-marker]:hidden">
@@ -43,9 +46,14 @@ function Card({ value, chapter, select }: {
               const samePage = links.filter(link => link.page_index === source.page_index);
               const suffix = samePage.length > 1 ? String.fromCharCode(97 + samePage.indexOf(source)) : '';
               const label = (source.section_heading || '参考原文') + ' · 第 ' + page + ' 页';
-              return <button key={source.section_id + ':' + page} type="button" title={label}
-                aria-label={'定位引用 ' + label} onClick={() => select(source)}
-                className="relative -top-1 inline-block cursor-pointer whitespace-nowrap rounded px-0.5 align-baseline text-[11px] font-medium leading-4 text-brand-600 hover:bg-brand-100 hover:underline focus-visible:outline-brand-500 dark:text-brand-300 dark:hover:bg-brand-900/40">
+              const readingKey = JSON.stringify([key, id, source.section_id, page]);
+              const active = readingKey === activeKey;
+              return <button key={readingKey} type="button" title={active ? '取消高亮 · ' + label : label}
+                aria-label={'定位引用 ' + label} aria-pressed={active}
+                onClick={() => onSelectPassage(active ? null : {
+                  ...source, readingKey, rects: source.rects && citationRows(source.rects),
+                })}
+                className="relative -top-1 inline-block cursor-pointer whitespace-nowrap rounded px-0.5 align-baseline text-[11px] font-medium leading-4 text-brand-600 hover:bg-brand-100 hover:underline aria-pressed:bg-brand-600 aria-pressed:text-white focus-visible:outline-brand-500 dark:text-brand-300 dark:hover:bg-brand-900/40">
                 [p.{page}{suffix}]
               </button>;
             })}
@@ -57,8 +65,8 @@ function Card({ value, chapter, select }: {
   </div>;
 }
 
-type Props = { outline: ReaderEntry[]; documentId: string; versionId: string; onSelectPassage: (source: Source) => void };
-export default function SmartReading({ documentId, versionId, onSelectPassage, outline }: Props) {
+type Props = Selection & { outline: ReaderEntry[]; documentId: string; versionId: string };
+export default function SmartReading({ documentId, versionId, activeKey, onSelectPassage, outline }: Props) {
   const [tree, setTree] = useState<DocumentStructure>();
   const [profile, setProfile] = useState<ProfileResponse>();
   const [section, setSection] = useState('');
@@ -104,10 +112,14 @@ export default function SmartReading({ documentId, versionId, onSelectPassage, o
 
   function choose(id: string) {
     setError('');
-    if (section !== id) setChapter(undefined);
+    if (section !== id) {
+      setChapter(undefined);
+      onSelectPassage(null);
+    }
     setSection(id);
   }
   async function generate() {
+    onSelectPassage(null);
     const controller = new AbortController();
     request.current = controller;
     setBusy(true);
@@ -151,6 +163,6 @@ export default function SmartReading({ documentId, versionId, onSelectPassage, o
         {section ? '正在生成本章总结…' : profile?.state === 'queued' ? '论文卡片正在排队…' : '正在阅读全文并校验引句…'}</p>
       : loading ? <p className="text-xs">正在读取…</p>
       : !result && !error && <p className="text-xs text-gray-500">{section ? '按需生成，包含下级章节。' : '尚未生成全文卡片'}</p>}
-    {result && <Card key={documentId + ':' + section} value={result} chapter={!!section} select={onSelectPassage} />}
+    {result && <Card key={documentId + ':' + section} value={result} chapter={!!section} activeKey={activeKey} onSelectPassage={onSelectPassage} />}
   </section>;
 }

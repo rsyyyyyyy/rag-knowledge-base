@@ -60,6 +60,29 @@ test('rapid edits persist and undo targets the new server ID after restore',asyn
   assert.equal(view.errors.length,0);
 });
 
+test('sidebar edits, clearing and undo preserve underline geometry and color', async () => {
+  const {marks, data, storage, view, settle} = setup();
+  marks.create({...draft, kind:'underline', color:'#9333ea'});
+  await settle();
+  const id = view.items[0].id;
+  const writes = [];
+  const update = storage.update;
+  storage.update = (doc, key, patch) => {
+    writes.push(patch);
+    return update(doc, key, patch);
+  };
+  marks.update(id, {note:'第一行\n第二行'});
+  await settle();
+  marks.update(id, {note:''});
+  await settle();
+  marks.undo();
+  await settle();
+  assert.deepEqual(writes, [{note:'第一行\n第二行'}, {note:''}, {note:'第一行\n第二行'}]);
+  assert.equal(data.get('server-1').kind, 'underline');
+  assert.equal(data.get('server-1').color, '#9333ea');
+  assert.deepEqual(data.get('server-1').rects, draft.rects);
+});
+
 test('failed mutations roll back only the affected mark',async()=>{
   const {marks,storage,view,settle}=setup();
   marks.load([{ ...draft,id:'original' }]);

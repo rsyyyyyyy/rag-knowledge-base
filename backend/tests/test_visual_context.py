@@ -65,6 +65,14 @@ class VisualContextTest(TestCase):
         self.request.question = "这张表怎么看"
         self.assertEqual([s["chunk_id"] for s in related_sources(self.search, "a", self.request)], ["a1"])
 
+    def test_equation_tag_takes_priority_over_function_arguments(self):
+        from visual_context import _reference
+        ref = _reference("formula", "x = f(2) + y (A.3b)", "解释这个公式")
+        self.assertTrue(ref.search("Eq. (A.3b)"))
+        self.assertFalse(ref.search("Equation (2)"))
+        self.assertFalse(ref.search("Eq. (A.3b1)"))
+        self.assertFalse(_reference("formula", "z = f(2) (3)", "").search("Eq. 3b"))
+
     def test_formula_explanations_bounded_and_deduplicated(self):
         self.index("a", [(3, "Method", "where x denotes the input parameter.", False)] * 2
                    + [(4, "Method", f"Equation (13) describes experiment number {n}.", False) for n in range(7)])

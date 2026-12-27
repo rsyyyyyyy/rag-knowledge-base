@@ -36,15 +36,21 @@ def _reference(kind, label, question):
     if not name:
         return None
     value = unicodedata.normalize("NFKC", label + " " + question)
-    match = re.search(name + r"\s*\(?\s*([A-Z]?\d+(?:[.-]\d+)*|[IVXLCDM]+)(?!\d)", value, re.I)
-    if not match and kind == "formula":
-        match = re.search(r"\(\s*(\d+[a-z]?)\s*\)", value, re.I)
+    if kind == "formula":
+        # An argument like f(2) is not the equation number. Prefer the tag
+        # at the end of the selected display, then an explicit user reference.
+        tag = r"((?:[a-z]\.)?\d+(?:[.-]\d+)*[a-z]?)"
+        match = re.search(r"(?:^|\s)\(\s*" + tag + r"\s*\)\s*$", unicodedata.normalize("NFKC", label), re.I)
+        if not match:
+            match = re.search(name + r"\s*\(?\s*" + tag, value, re.I)
+    else:
+        match = re.search(name + r"\s*\(?\s*([A-Z]?\d+(?:[.-]\d+)*|[IVXLCDM]+)(?!\d)", value, re.I)
     if not match:
         return None
     number = re.escape(match[1])
     pattern = name + r"\s*\(?\s*" + number + r"(?!\d|[.-]\d)"
     if kind == "formula":
-        pattern += r"|\(\s*" + number + r"\s*\)"
+        pattern += r"(?![a-z])|\(\s*" + number + r"\s*\)"
     return re.compile(pattern, re.I)
 
 

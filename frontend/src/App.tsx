@@ -1,10 +1,15 @@
+import { AnnotationCard } from './components/AnnotationCard';
+import { EditableName } from './components/EditableName';
+import { defaultFolderOf, type Document, type Folder } from './services/api';
 import { annotationSession } from './components/annotationSession';
 import React, { useState, useEffect, useLayoutEffect, useRef, useCallback } from 'react';
 import { renderAsync } from 'docx-preview';
 import { Icon } from '@iconify/react';
 import { Modal, Input, Select, Tooltip, Dropdown, message } from 'antd';
 import type { ChatThread, ChatTurn, DocumentOutlineItem, DocumentViewResponse, PdfAnnotation, Source } from './services/api';
+import type { ChatProgress } from './services/chatStream';
 import { ChatModelPicker } from './components/ChatModelPicker';
+import { useSidebar } from './components/useSidebar';
 import { useChatModels } from './components/useChatModels';
 import { getCitedSources, getSourcePdfVersion } from './services/api';
 import OnlinePaperSearch, { type OnlinePaperAttachment } from './components/OnlinePaperSearch';
@@ -16,7 +21,7 @@ import SectionReader from './components/SectionReader';
 import PaperProfile from './components/PaperProfile';
 import { LibraryTree, ChapterTree, DirectoryPane } from './components/ReaderSidebar';
 import { readerOutline } from './components/readerOutline';
-import SmartReading from './components/SmartReading';
+import SmartReading, { type ReaderPassage } from './components/SmartReading';
 import PaperDiscovery from './components/PaperDiscovery';
 import { NoteEditor } from './components/ResearchNotes';
 import type { Draft, Note } from './services/research';
@@ -54,6 +59,7 @@ interface Message {
   sources?: Source[];
   complete?: boolean; // 标记消息是否完成
   verifyingCitations?: boolean;
+  progress?: ChatProgress;
 }
 
 function presentAnswer(content: string) {
@@ -81,28 +87,6 @@ function chatMessages(turns: ChatTurn[]): Message[] {
   ]);
 }
 
-interface Document {
-  id: string;
-  metadata: {
-    filename: string;
-    size: number;
-    status?: string;
-    job_id?: string;
-    searchable?: boolean;
-    error_message?: string | null;
-    uploaded_at: string;
-    [key: string]: unknown;
-  };
-}
-
-interface Folder {
-  id: string;
-  name: string;
-  parent_id: string | null;
-  created_at: string;
-  updated_at: string;
-}
-
 function App() {
   const formatFileSize = (size: number) => {
     if (!Number.isFinite(size) || size < 0) return '-';
@@ -114,6 +98,8 @@ function App() {
 
 
   const [activeTab, setActiveTab] = useState('ask');
+  const sidebar = useSidebar();
+  const sidebarAction = sidebar.open ? '收起侧栏' : '展开侧栏';
   const [researchScope, setResearchScope] = useState<string[] | null>(null);
   const [noteDraft, setNoteDraft] = useState<Draft | Note | null>(null);
   const [notesRefresh, setNotesRefresh] = useState(0);
@@ -158,6 +144,7 @@ function App() {
   const [folders, setFolders] = useState<Folder[]>([]);
   const [selectedDocument, setSelectedDocument] = useState<Document | null>(null);
   const [selectedFolder, setSelectedFolder] = useState<string | null>(null);
+  const defaultFolder = defaultFolderOf(folders);
   const activeFolder = folders.find(folder => folder.id === selectedFolder);
   const folderSearchRequest = useRef(0);
   const [folderBusy, setFolderBusy] = useState(false);
@@ -174,14 +161,19 @@ function App() {
   const marks = useRef<ReturnType<typeof annotationSession> | null>(null);
   const saving = useRef(new Map<string, Promise<void>>());
   const [viewerPanel, setViewerPanel] = useState<'summary' | 'annotations' | 'sections' | 'profile' | 'visual'>('summary');
-  const [sectionEvidence, setSectionEvidence] = useState<Source[]>([]);
+  const [sectionEvidence, setSectionEvidence] = useState<ReaderPassage[]>([]);
   const [sectionSelectionId, setSectionSelectionId] = useState(0);
-  const selectSectionPassage = useCallback((source: Source) => {
-    setSectionEvidence([source]);
+  const selectSectionPassage = useCallback((source: ReaderPassage | null) => {
+    setSectionEvidence(source ? [source] : []);
+    if (!source) return;
     setSectionSelectionId(value => value + 1);
     setPdfPageJump(null);
   }, []);
-  const [canUndo, setCanUndo] = useState(false);
+  function switchReaderPanel(next: typeof viewerPanel) {
+    if (viewerPanel === next) return;
+    setSectionEvidence([]);
+    setViewerPanel(next);
+  }
   useEffect(() => {
     const warn = (event: BeforeUnloadEvent) => {
       if (marks.current?.pending.size || saving.current.size) {
@@ -221,9 +213,6 @@ function App() {
   const [documentPage, setDocumentPage] = useState(1);
   const [documentPageSize, setDocumentPageSize] = useState(20);
   const [searchQuery, setSearchQuery] = useState('');
-  const [isRenameFileModalOpen, setIsRenameFileModalOpen] = useState(false);
-  const [renameFileId, setRenameFileId] = useState('');
-  const [renameFileName, setRenameFileName] = useState('');
   const [isEditFileModalOpen, setIsEditFileModalOpen] = useState(false);
   const [editFileId, setEditFileId] = useState('');
   const [isMetadataModalOpen, setIsMetadataModalOpen] = useState(false);
@@ -344,7 +333,7 @@ function App() {
 
         // 检查是否存在默认文件夹，如果不存在则创建
         const defaultFolderName = '默认文件夹';
-        const defaultFolder = folderList.find(folder => folder.name === defaultFolderName);
+        const defaultFolder = defaultFolderOf(folderList);
         if (!defaultFolder) {
           try {
             const createResult = await createFolder(defaultFolderName, null);
@@ -399,7 +388,7 @@ function App() {
   // 切换文件夹
   const handleFolderSelect = async (folderId: string | null) => {
     // 如果folderId为null，选择默认文件夹
-    const targetFolderId = folderId || (folders.find(f => f.name === '默认文件夹')?.id || null);
+    const targetFolderId = folderId || (defaultFolder?.id || null);
     setSelectedFolder(targetFolderId);
     setSelectedDocuments([]);
     setDocumentPage(1);
@@ -430,6 +419,15 @@ function App() {
     );
   };
 
+  const saveFolderName = async (id: string, name: string) => {
+    // Older servers attach unfiled papers by folder name and lose that link on rename.
+    if (defaultFolder?.id === id && !defaultFolder.is_default) {
+      throw new Error('请先重启后端，再修改默认文件夹名称');
+    }
+    const { folder } = await renameFolder(id, name);
+    setFolders(list => list.map(item => item.id === id ? folder : item));
+  };
+
   // 打开重命名文件夹模态框
   const handleRenameFolder = (folderId: string, folderName: string) => {
     setRenameFolderId(folderId);
@@ -445,10 +443,7 @@ function App() {
     }
 
     try {
-      await renameFolder(renameFolderId, renameFolderName);
-      // 重新加载所有文件夹
-      const folderList = await getFolders();
-      setFolders(folderList);
+      await saveFolderName(renameFolderId, renameFolderName.trim());
       setIsRenameModalOpen(false);
       message.success('文件夹重命名成功');
     } catch (error) {
@@ -466,14 +461,14 @@ function App() {
   // 执行文件夹删除
   const handleDeleteFolderSubmit = async () => {
     try {
-      if (folderBusy || folders.find(f => f.id === deleteFolderId)?.name === '默认文件夹') return;
+      if (folderBusy || deleteFolderId === defaultFolder?.id) return;
       setFolderBusy(true);
       await deleteFolder(deleteFolderId);
       // 重新加载所有文件夹
       const folderList = await getFolders();
       setFolders(folderList);
       if (selectedFolder === deleteFolderId) {
-        void handleFolderSelect(folderList.find(f => f.name === '默认文件夹')?.id ?? folderList[0]?.id ?? null);
+        void handleFolderSelect(defaultFolderOf(folderList)?.id ?? folderList[0]?.id ?? null);
       }
       setIsDeleteModalOpen(false);
       message.success('文件夹删除成功');
@@ -507,6 +502,50 @@ function App() {
 
   const metadataText = (value: unknown) => typeof value === 'string' ? value.trim() : '';
   const documentTitle = (doc: Document) => metadataText(doc.metadata.title) || doc.metadata.filename;
+  const syncDocument = (id: string, fields: Partial<Document['metadata']>) => {
+    const update = (doc: Document) => doc.id === id ? { ...doc, metadata: { ...doc.metadata, ...fields } } : doc;
+    const updateList = (list: Document[]) => list.map(update);
+    setDocuments(updateList);
+    setReaderDocs(updateList);
+    setRecentDocuments(updateList);
+    setFavoriteDocuments(updateList);
+    setSelectedDocument(doc => doc && update(doc));
+    if (fields.filename) {
+      const filename = fields.filename;
+      setReferenceFile(file => file?.id === id ? { ...file, filename } : file);
+      setDocumentView(view => view?.id === id ? { ...view, filename } : view);
+    }
+    setLibraryRefresh(value => value + 1);
+  };
+
+  const saveFilename = async (id: string, filename: string) => {
+    if (/[\\/:*?"<>|]/.test(filename)) throw new Error('文件名包含无效字符');
+    const catalog = isDrawerOpen && readerDocs.length ? readerDocs : documents;
+    const folder = (doc: Document) => doc.metadata.folder_id || defaultFolder?.id;
+    const current = catalog.find(doc => doc.id === id);
+    if (current && catalog.some(doc => doc.id !== id && folder(doc) === folder(current)
+      && doc.metadata.filename.toLowerCase() === filename.toLowerCase())) {
+      throw new Error('当前文件夹已有同名文件');
+    }
+    await batchOperateDocuments('rename', [id], undefined, filename);
+    syncDocument(id, { filename });
+  };
+
+  const documentNames = (doc: Document) => (
+    <>
+      <EditableName name={documentTitle(doc)} label="文献名"
+        className="block w-full text-left font-medium text-slate-800 dark:text-slate-100"
+        onActivate={() => void openDocumentInViewer(doc)}
+        onSave={async title => {
+          const { document } = await updateDocumentMetadata(doc.id, { title });
+          syncDocument(doc.id, document.metadata);
+        }} />
+      <EditableName name={doc.metadata.filename} label="文件名"
+        className="block w-full text-left text-xs text-gray-400"
+        onActivate={() => void openDocumentInViewer(doc)} onSave={name => saveFilename(doc.id, name)} />
+    </>
+  );
+
   const documentAuthors = (doc: Document) => {
     if (Array.isArray(doc.metadata.authors)) {
       const authors = doc.metadata.authors.map(author => metadataText(author)).filter(Boolean);
@@ -527,7 +566,7 @@ function App() {
   const documentDoi = (doc: Document) => metadataText(doc.metadata.doi);
   const documentFolder = (doc: Document) => {
     const folderId = metadataText(doc.metadata.folder_id);
-    if (!folderId) return '默认文件夹';
+    if (!folderId) return defaultFolder?.name ?? '默认文件夹';
     return folders.find(folder => folder.id === folderId)?.name || '—';
   };
   const documentTags = (doc: Document) => (
@@ -632,10 +671,7 @@ function App() {
         venue: metadataForm.venue.trim() || undefined,
         doi: metadataForm.doi.trim() || undefined,
       });
-      const applyUpdate = (list: Document[]) => list.map(doc => doc.id === updated.id ? updated : doc);
-      setDocuments(applyUpdate);
-      setRecentDocuments(applyUpdate);
-      setFavoriteDocuments(applyUpdate);
+      syncDocument(updated.id, updated.metadata);
       setIsMetadataModalOpen(false);
       message.success('元数据已保存。');
     } catch (error) {
@@ -883,25 +919,6 @@ function App() {
     }
   };
 
-  // 执行文件重命名
-  const handleRenameFileSubmit = async () => {
-    if (!renameFileName.trim()) {
-      message.warning('请输入文件名');
-      return;
-    }
-
-    try {
-      await batchOperateDocuments('rename', [renameFileId], '', renameFileName);
-      // 重新加载文档列表，保持当前的搜索和筛选状态
-      await handleSearch();
-      setIsRenameFileModalOpen(false);
-      message.success('文件重命名成功');
-    } catch (error) {
-      console.error('Error renaming file:', error);
-      message.error(`重命名文件失败：${error instanceof Error ? error.message : '未知错误'}`);
-    }
-  };
-
   // 执行文件编辑（替换）
   const handleEditFileSubmit = async (file: File) => {
     if (!file) {
@@ -975,7 +992,7 @@ function App() {
   // 防止TS严格模式下出现未使用变量/函数的编译错误
   useEffect(() => {
     // 这些变量/函数在当前版本未直接使用，但保留代码以支持后续功能扩展。
-  }, [setRenameFileId, setEditFileId, setPermissionFileId, handleCopyDocuments, toggleViewMode]);
+  }, [setEditFileId, setPermissionFileId, handleCopyDocuments, toggleViewMode]);
 
   // 搜索文件
   const handleSearch = async (folderId?: string | null) => {
@@ -1007,6 +1024,7 @@ function App() {
   }, [isDarkMode]);
 
   const handleTabSwitch = (tab: string) => {
+    sidebar.closeOverlay();
     if (tab === 'research') setResearchScope(previous => previous ?? []);
     setActiveTab(tab);
   };
@@ -1041,6 +1059,7 @@ function App() {
   };
 
   const openDocumentInViewer = async (doc: Document, initialPanel: 'summary' | 'profile' = 'summary') => {
+    sidebar.closeOverlay();
     const request = ++documentViewRequest.current;
     setReaderPage(0);
     setPdfNavigation(null);
@@ -1060,7 +1079,6 @@ function App() {
     }
     marks.current = null;
     setAnnotations([]);
-    setCanUndo(false);
     setViewerPanel(initialPanel);
     if (String(doc.metadata.file_type).toLowerCase() === '.pdf') {
       void getDocumentOutline(doc.id).then(items => {
@@ -1092,8 +1110,8 @@ function App() {
           const key = JSON.stringify([doc.id, versionId]);
           const session = annotationSession(doc.id, versionId, {
             create: createDocumentAnnotation, update: updateDocumentAnnotation, remove: deleteDocumentAnnotation,
-          }, (items, undo) => {
-            if (marks.current === session) { setAnnotations(items); setCanUndo(undo); }
+          }, items => {
+            if (marks.current === session) setAnnotations(items);
           }, error => message.error(error));
           marks.current = session;
           void Promise.resolve(saving.current.get(key)).then(() => getDocumentAnnotations(doc.id, versionId))
@@ -1220,6 +1238,7 @@ function App() {
   };
 
   const switchChatThread = async (id: string | null) => {
+    sidebar.closeOverlay();
     if (historyLoading || isLoading || chatInFlightRef.current) return;
     setHistoryLoading(true);
     try {
@@ -1296,7 +1315,7 @@ function App() {
         ragEnabled,
         chunk => {
           setMessages(previous => previous.map(reply =>
-            reply.id === replyId ? { ...reply, content: reply.content + chunk } : reply
+            reply.id === replyId ? { ...reply, content: reply.content + chunk, progress: undefined } : reply
           ));
         },
         (sources, _tokenUsage, finalAnswer, route) => {
@@ -1306,7 +1325,7 @@ function App() {
           setMessages(previous => previous.map(reply =>
             reply.id === replyId ? {
               ...reply, route, content: finalAnswer ?? reply.content, complete: true,
-              verifyingCitations: false, sources: linkedSources,
+              verifyingCitations: false, progress: undefined, sources: linkedSources,
             } : reply
           ));
           setChatThreads(previous => {
@@ -1321,16 +1340,19 @@ function App() {
         id,
         attachment?.sourceUrl,
         () => setMessages(previous => previous.map(reply =>
-          reply.id === replyId ? { ...reply, verifyingCitations: true } : reply
+          reply.id === replyId ? { ...reply, verifyingCitations: true, progress: undefined } : reply
         )),
         answerModels.current.id,
+        progress => setMessages(previous => previous.map(reply =>
+          reply.id === replyId && !reply.complete && !reply.content ? { ...reply, progress } : reply
+        )),
       );
     } catch (error) {
       const detail = error instanceof Error ? error.message : '问答请求失败，请稍后重试。';
       setMessages(previous => previous.map(reply =>
         reply.id === replyId
           ? { ...reply, content: reply.content ? `${reply.content}\n\n${detail}` : detail,
-              complete: true, verifyingCitations: false }
+              complete: true, verifyingCitations: false, progress: undefined }
           : reply
       ));
     } finally {
@@ -1385,7 +1407,7 @@ function App() {
   }, [isDrawerOpen, undoAnnotation]);
 
   const inActiveFolder = (doc: Document) => !selectedFolder || doc.metadata.folder_id === selectedFolder ||
-    (doc.metadata.folder_id == null && activeFolder?.name === '默认文件夹');
+    (doc.metadata.folder_id == null && selectedFolder === defaultFolder?.id);
   const folderDocuments = documents.filter(inActiveFolder);
   const documentStats = {
     total: folderDocuments.length,
@@ -1419,76 +1441,50 @@ function App() {
   };
 
   return (
-    <div className={`flex flex-col bg-gray-50 text-slate-900 transition-colors duration-300 dark:bg-slate-950 dark:text-slate-100 ${activeTab !== 'knowledge' ? 'h-dvh overflow-hidden' : 'min-h-screen'}`}>
-      {/* 顶栏：技术感知与状态 */}
-      <header className="h-16 shrink-0 border-b border-gray-200 dark:border-slate-800 flex items-center justify-between px-6 bg-white dark:bg-slate-900 z-50 shadow-sm sticky top-0">
-        <div className="flex items-center space-x-4">
-          <div className="p-2 bg-brand-600 rounded-lg shadow-md">
-            <Icon icon="solar:library-bold-duotone" className="text-white text-xl" />
-          </div>
-          <h1 className="text-lg font-bold tracking-tight">NexusMind <span className="text-xs font-normal text-gray-400 bg-gray-100 dark:bg-slate-800 px-1.5 py-0.5 rounded ml-2">v2.1 Beta</span></h1>
-        </div>
-        <div className="flex items-center space-x-6">
-          {/* 深色模式切换 */}
-          <button
-            className="p-2 rounded-full hover:bg-gray-200 dark:hover:bg-slate-800 transition-colors"
-            onClick={toggleDarkMode}
-            title={isDarkMode ? '切换到浅色模式' : '切换到深色模式'}
-          >
-            {isDarkMode ? (
-              <Icon icon="solar:sun-bold" className="text-yellow-400" />
-            ) : (
-              <Icon icon="solar:moon-bold" className="text-gray-600" />
-            )}
-          </button>
-          {/* 用户信息 */}
-          <div className="flex items-center space-x-3">
-            <div className="w-9 h-9 rounded-full bg-gradient-to-tr from-brand-600 to-indigo-600 flex items-center justify-center text-white font-bold text-sm">JS</div>
-            <div className="hidden md:block">
-              <p className="text-sm font-semibold">James Stark</p>
-              <p className="text-[10px] text-gray-500">高级研究员</p>
-            </div>
-          </div>
-        </div>
-      </header>
-
+    <div className="flex h-dvh flex-col overflow-hidden bg-gray-50 text-slate-900 transition-colors duration-300 dark:bg-slate-950 dark:text-slate-100">
       <div className="flex min-h-0 flex-1 overflow-hidden">
-        {/* 左侧：导航菜单 */}
-        <aside className={`w-64 flex-col border-r border-gray-200 dark:border-slate-800 bg-white dark:bg-slate-900 md:min-w-[16rem] shadow-sm ${activeTab === 'ask' && referenceFile ? 'hidden lg:flex' : 'flex'}`}>
-          <div className="p-4 flex-1 overflow-y-auto hide-scrollbar space-y-6">
-            {/* 快捷操作 */}
+        {sidebar.overlay && (
+          <div aria-hidden="true" className="fixed inset-0 z-30 bg-slate-950/25"
+            onClick={sidebar.closeOverlay} />
+        )}
+        <button ref={sidebar.toggleRef} type="button" onClick={sidebar.toggle}
+          aria-label={sidebarAction} title={sidebarAction} aria-expanded={sidebar.open} aria-controls="home-sidebar"
+          className="fixed left-2.5 top-2.5 z-50 grid size-9 place-items-center rounded-lg text-slate-500 transition-colors hover:bg-slate-100 hover:text-slate-900 focus-visible:outline-2 focus-visible:outline-brand-500 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-white">
+          <svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden="true">
+            <rect x="2.5" y="3.5" width="19" height="17" rx="4" />
+            <path d="M9 4v16" />
+          </svg>
+        </button>
+        <aside id="home-sidebar" aria-label="主导航"
+          className={`fixed inset-y-0 left-0 z-40 flex shrink-0 flex-col overflow-hidden border-gray-200 bg-white transition-[width] duration-200 ease-out motion-reduce:transition-none dark:border-slate-800 dark:bg-slate-900 lg:static lg:z-auto lg:border-r ${sidebar.open ? 'w-64 shadow-sm' : 'invisible w-0 lg:visible lg:w-14'}`}>
+          <div className="flex h-14 shrink-0 items-center justify-end px-4">
+            {sidebar.open && activeTab === 'ask' && (
+              <button type="button" disabled={isLoading || historyLoading} onClick={() => void switchChatThread(null)}
+                className="rounded-lg px-2 py-1.5 text-sm font-medium text-brand-600 hover:bg-brand-50 disabled:opacity-50 dark:text-brand-400 dark:hover:bg-slate-800">
+                ＋ 新会话
+              </button>
+            )}
+          </div>
+          <div className={`min-h-0 flex-1 overflow-y-auto pb-4 ${sidebar.open ? 'w-64 space-y-6 px-4' : 'px-2'}`}>
             <div className="space-y-1">
-              <button
-                className={`w-full flex items-center space-x-3 px-3 py-2.5 rounded-lg transition-all ${activeTab === 'ask' ? 'bg-brand-100 dark:bg-brand-900/30 text-brand-600 dark:text-brand-400' : 'text-gray-600 dark:text-slate-400 hover:bg-gray-100 dark:hover:bg-slate-800'}`}
-                onClick={() => handleTabSwitch('ask')}
-              >
-                <Icon icon="solar:chat-round-dots-line-duotone" className={activeTab === 'ask' ? 'text-brand-600 dark:text-brand-400' : ''} />
-                <span className="font-medium">智能问答</span>
-              </button>
-              <button
-                className={`w-full flex items-center space-x-3 px-3 py-2.5 rounded-lg transition-all ${activeTab === 'knowledge' ? 'bg-brand-100 dark:bg-brand-900/30 text-brand-600 dark:text-brand-400' : 'text-gray-600 dark:text-slate-400 hover:bg-gray-100 dark:hover:bg-slate-800'}`}
-                onClick={() => handleTabSwitch('knowledge')}
-              >
-                <Icon icon="solar:database-bold-duotone" className={activeTab === 'knowledge' ? 'text-brand-600 dark:text-brand-400' : ''} />
-                <span className="font-medium">知识库</span>
-              </button>
-              <button type="button" aria-current={activeTab === 'research' ? 'page' : undefined}
-                className={`w-full flex items-center space-x-3 px-3 py-2.5 rounded-lg transition-all ${activeTab === 'research' ? 'bg-brand-100 dark:bg-brand-900/30 text-brand-600 dark:text-brand-400' : 'text-gray-600 dark:text-slate-400 hover:bg-gray-100 dark:hover:bg-slate-800'}`}
-                onClick={() => handleTabSwitch('research')}>
-                <Icon icon="solar:widget-4-bold-duotone" />
-                <span className="font-medium">科研工作台</span>
-              </button>
+              {([
+                ['ask', '智能问答', 'solar:chat-round-dots-line-duotone'],
+                ['knowledge', '知识库', 'solar:database-bold-duotone'],
+                ['research', '科研工作台', 'solar:widget-4-bold-duotone'],
+              ] as const).map(([tab, label, icon]) => (
+                <button key={tab} type="button" aria-label={label} title={sidebar.open ? undefined : label}
+                  aria-current={activeTab === tab ? 'page' : undefined}
+                  className={`flex h-10 w-full items-center gap-3 rounded-lg font-medium transition-colors ${sidebar.open ? 'px-3' : 'justify-center'} ${activeTab === tab ? 'bg-brand-100 text-brand-600 dark:bg-brand-900/30 dark:text-brand-400' : 'text-gray-600 hover:bg-gray-100 dark:text-slate-400 dark:hover:bg-slate-800'}`}
+                  onClick={() => handleTabSwitch(tab)}>
+                  <Icon icon={icon} className="shrink-0 text-lg" />
+                  {sidebar.open && <span>{label}</span>}
+                </button>
+              ))}
             </div>
 
-            {activeTab === 'ask' && (
+            {sidebar.open && activeTab === 'ask' && (
               <section aria-label="历史对话" className="space-y-2">
-                <div className="flex items-center justify-between px-2">
-                  <h2 className="text-xs font-semibold text-gray-500 dark:text-slate-400">历史对话</h2>
-                  <button type="button" disabled={isLoading || historyLoading} onClick={() => void switchChatThread(null)}
-                    className="rounded px-2 py-1 text-xs font-semibold text-brand-600 hover:bg-brand-50 disabled:opacity-50">
-                    ＋ 新会话
-                  </button>
-                </div>
+                <h2 className="px-2 text-xs font-semibold text-gray-500 dark:text-slate-400">历史对话</h2>
                 {chatThreads.map(thread => (
                   <div key={thread.id} className="flex items-center gap-0.5 rounded-lg hover:bg-gray-100 dark:hover:bg-slate-800">
                     <button type="button" title={thread.title}
@@ -1527,7 +1523,7 @@ function App() {
             )}
 
             {/* 最近访问 */}
-            <div className="pt-6">
+            <div hidden={!sidebar.open}>
               <p className="text-xs font-semibold text-gray-400 uppercase tracking-wider mb-3 px-3">最近访问</p>
               <div className="space-y-2">
                 {recentDocuments.length > 0 ? (
@@ -1547,7 +1543,7 @@ function App() {
             </div>
 
             {/* 收藏文件 */}
-            <div className="pt-6">
+            <div hidden={!sidebar.open}>
               <p className="text-xs font-semibold text-gray-400 uppercase tracking-wider mb-3 px-3">我的收藏</p>
               <div className="space-y-2">
                 {favoriteDocuments.length > 0 ? (
@@ -1567,10 +1563,26 @@ function App() {
             </div>
 
           </div>
+          <footer className={`flex shrink-0 items-center gap-3 border-t border-gray-100 py-3 dark:border-slate-800 ${sidebar.open ? 'px-4' : 'flex-col-reverse px-2'}`}>
+            <div className="grid size-9 shrink-0 place-items-center rounded-full bg-gradient-to-tr from-brand-600 to-indigo-600 text-sm font-bold text-white"
+              title={sidebar.open ? undefined : 'James Stark · 高级研究员'}>JS</div>
+            {sidebar.open && (
+              <div className="min-w-0 flex-1">
+                <p className="truncate text-sm font-semibold">James Stark</p>
+                <p className="mt-0.5 text-xs text-gray-500 dark:text-slate-400">高级研究员</p>
+              </div>
+            )}
+            <button type="button" onClick={toggleDarkMode}
+              aria-label={isDarkMode ? '切换到浅色模式' : '切换到深色模式'}
+              title={isDarkMode ? '切换到浅色模式' : '切换到深色模式'}
+              className="grid size-9 shrink-0 place-items-center rounded-lg text-lg text-slate-500 transition-colors hover:bg-slate-100 dark:text-amber-300 dark:hover:bg-slate-800">
+              <Icon icon={isDarkMode ? 'solar:sun-bold' : 'solar:moon-bold'} />
+            </button>
+          </footer>
         </aside>
 
         {/* 中间：主内容区 (Main Stage) */}
-        <main className={`relative flex min-h-0 min-w-0 flex-1 flex-col bg-white dark:bg-slate-950 ${activeTab === 'ask' && referenceFile ? 'overflow-hidden md:flex-row' : ''}`}>
+        <main ref={sidebar.mainRef} className={`relative flex min-h-0 min-w-0 flex-1 flex-col bg-white pt-12 lg:pt-0 dark:bg-slate-950 ${activeTab === 'ask' && referenceFile ? 'overflow-hidden md:flex-row' : ''}`}>
           {/* Keep unsaved drafts when switching back to the chat or library. */}
           {researchScope && (
             <div className={activeTab === 'research' ? 'flex min-h-0 min-w-0 flex-1' : 'hidden'}>
@@ -1636,7 +1648,19 @@ function App() {
                         <div className={`text-slate-800 dark:text-slate-200 leading-relaxed text-sm ${message.role === 'user' ? 'bg-gray-100 dark:bg-slate-800 p-4 rounded-xl' : ''}`}>
                           {message.role === 'assistant' ? (
                             <div className="chat-markdown">
-                              {message.complete === false && !message.content ? (
+                              {message.complete === false && message.progress ? (
+                                <div role="status" aria-atomic="true"
+                                  className="flex min-h-8 flex-wrap items-center gap-2 text-sm text-slate-600 dark:text-slate-300">
+                                  <span aria-hidden="true"
+                                    className="size-3.5 shrink-0 rounded-full border-2 border-brand-200 border-t-brand-600 motion-safe:animate-spin" />
+                                  <span>{message.progress.message}</span>
+                                  {message.progress.round > 0 && (
+                                    <span className="text-xs tabular-nums text-slate-500 dark:text-slate-400">
+                                      已调用 {message.progress.round} 次工具
+                                    </span>
+                                  )}
+                                </div>
+                              ) : message.complete === false && !message.content ? (
                                 <p className="typing-cursor">正在思考...</p>
                               ) : (
                                 <ReactMarkdown remarkPlugins={[remarkGfm, [remarkCitationLinks,
@@ -1657,7 +1681,7 @@ function App() {
                                     const location = source.page_index === undefined ? '' : ` · 第 ${source.page_index + 1} 页`;
                                     return <a href={`#evidence-${number}`} className="citation-badge"
                                       aria-label={`查看引用 ${number}`}
-                                      title={`${source.filename}${location}`}
+                                      title={`${source.filename}${source.object_label ? ' · ' + source.object_label : ''}${location}`}
                                       onClick={event => {
                                         event.preventDefault();
                                         const versionId = getSourcePdfVersion(source);
@@ -1926,22 +1950,21 @@ function App() {
                   <span className="shrink-0 text-xs font-medium text-slate-500 dark:text-slate-400">文件夹</span>
                   <div className="flex max-h-24 min-w-0 flex-wrap gap-1.5 overflow-auto">
                     {folders.map(folder => (
-                      <button key={folder.id} type="button" aria-pressed={folder.id === selectedFolder}
-                        title={folder.name} onClick={() => handleFolderSelect(folder.id)}
+                      <EditableName key={folder.id} name={folder.name} label="文件夹名" aria-pressed={folder.id === selectedFolder}
+                        onSave={name => saveFolderName(folder.id, name)} onActivate={() => handleFolderSelect(folder.id)}
                         className="flex max-w-full items-center gap-1.5 rounded-lg px-3 py-2 text-sm font-medium text-slate-600 hover:bg-slate-100 aria-pressed:bg-brand-50 aria-pressed:text-brand-700 dark:text-slate-300 dark:hover:bg-slate-800 dark:aria-pressed:bg-brand-900/40 dark:aria-pressed:text-brand-300">
                         <svg width="16" height="16" viewBox="0 0 24 24" className="shrink-0" aria-hidden="true" fill={selectedFolder === folder.id ? 'currentColor' : 'none'} stroke="currentColor" strokeWidth="1.7" strokeLinejoin="round">
                           <path d="M2 6a2 2 0 0 1 2-2h6l2 3h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2Z" />
                         </svg>
-                        <span className="max-w-56 truncate">{folder.name}</span>
-                      </button>
+                      </EditableName>
                     ))}
                   </div>
                 </div>
                 <div className="ml-auto flex flex-wrap items-center gap-1 text-xs font-medium">
                   <button type="button" disabled={!activeFolder} onClick={() => activeFolder && handleRenameFolder(activeFolder.id, activeFolder.name)}
                     className="rounded-md px-2 py-2 text-slate-600 hover:bg-slate-100 disabled:opacity-40 dark:text-slate-300 dark:hover:bg-slate-800">重命名</button>
-                  <button type="button" disabled={!activeFolder || activeFolder.name === '默认文件夹'}
-                    title={activeFolder?.name === '默认文件夹' ? '默认文件夹不可删除' : '删除当前文件夹'}
+                  <button type="button" disabled={!activeFolder || activeFolder.id === defaultFolder?.id}
+                    title={activeFolder?.id === defaultFolder?.id ? '默认文件夹不可删除' : '删除当前文件夹'}
                     onClick={() => activeFolder && handleDeleteFolder(activeFolder.id)}
                     className="rounded-md px-2 py-2 text-red-600 enabled:hover:bg-red-50 disabled:cursor-not-allowed disabled:text-slate-400 dark:enabled:hover:bg-red-950">删除文件夹</button>
                   <button type="button" onClick={() => { setNewFolderName(''); setIsFolderModalOpen(true); }}
@@ -2191,8 +2214,7 @@ function App() {
                                 <div className="min-w-0 flex-1">
                                   <div className="flex items-start justify-between gap-2">
                                     <div className="min-w-0">
-                                      <h5 className="truncate text-sm font-medium">{documentTitle(doc)}</h5>
-                                      <p className="truncate text-xs text-gray-400">{doc.metadata.filename}</p>
+                                      {documentNames(doc)}
                                     </div>
                                     <div className="flex items-center gap-0.5">
                                       <button
@@ -2290,8 +2312,7 @@ function App() {
                                     </td>
                                     <td className="px-3 py-3">
                                       <div className="max-w-[320px]">
-                                        <p className="truncate font-medium text-slate-800 dark:text-slate-100" title={documentTitle(doc)}>{documentTitle(doc)}</p>
-                                        <p className="truncate text-xs text-gray-400">{doc.metadata.filename}</p>
+                                        {documentNames(doc)}
                                         {tags.length > 0 && (
                                           <div className="mt-1 flex flex-wrap gap-1">
                                             {tags.slice(0, 3).map(tag => (
@@ -2448,7 +2469,7 @@ function App() {
       {isDrawerOpen && selectedDocument && (
         <div className="fixed inset-0 bg-white dark:bg-slate-900 z-[900] flex flex-col">
           {/* 顶部导航栏 */}
-          <div className="p-3 border-b border-gray-200 dark:border-slate-800 flex items-center justify-between bg-gray-50 dark:bg-slate-800">
+          <div className="px-3 py-2 border-b border-gray-200 dark:border-slate-800 bg-gray-50 dark:bg-slate-800">
             <div className="flex items-center space-x-3">
               <button
                 className="p-2 hover:bg-gray-200 dark:hover:bg-slate-700 rounded-lg transition-colors"
@@ -2457,27 +2478,9 @@ function App() {
               >
                 <Icon icon="solar:arrow-left-bold" className="text-gray-600 dark:text-gray-400" />
               </button>
-              <h4 className="font-medium text-sm text-gray-800 dark:text-gray-200">{selectedDocument.metadata.filename}</h4>
-            </div>
-            <div className="flex items-center space-x-2">
-              <button
-                className="flex items-center gap-1 rounded-lg border border-gray-200 bg-white px-3 py-1.5 text-xs font-medium text-gray-600 transition-colors hover:bg-gray-100 disabled:cursor-not-allowed disabled:opacity-40 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300 dark:hover:bg-slate-700"
-                onClick={() => void undoAnnotation()}
-                disabled={!canUndo}
-                title="撤销上一次标注操作 (Ctrl+Z)"
-              >
-                <Icon icon="solar:undo-left-bold" />
-                <span className="hidden sm:inline">撤销</span>
-              </button>
-              <button
-                className="px-3 py-1.5 bg-brand-600 text-white rounded-lg text-xs font-bold flex items-center space-x-1 transition-all hover:shadow-md hover:bg-brand-700"
-                disabled={documentViewLoading || !documentView}
-                onClick={() => smartReading ? setViewerPanel('profile') : openSummary()}
-                title={smartReading ? '智能阅读' : '智能总结全文'}
-              >
-                <Icon icon="solar:document-text-bold" className="text-sm" />
-                <span>{smartReading ? '智能阅读' : '智能总结'}</span>
-              </button>
+              <EditableName key={selectedDocument.id} name={selectedDocument.metadata.filename} label="文件名"
+                className="min-w-0 max-w-full text-left text-sm font-medium text-gray-800 dark:text-gray-200"
+                onSave={name => saveFilename(selectedDocument.id, name)} />
             </div>
           </div>
 
@@ -2486,7 +2489,8 @@ function App() {
             {/* 左侧目录导航 */}
             <DirectoryPane>
                 <LibraryTree folders={folders} documents={readerDocs.length ? readerDocs : documents}
-                  selected={selectedDocument.id} open={doc => void openDocumentInViewer(doc)} />
+                  selected={selectedDocument.id} open={doc => void openDocumentInViewer(doc)}
+                  onRenameFolder={saveFolderName} onRenameFile={saveFilename} />
                 <div className="px-4 py-3 border-b border-gray-200 dark:border-slate-800">
                   <h5 className="text-xs font-semibold text-gray-500 dark:text-gray-400 uppercase tracking-wider">文档目录</h5>
                 </div>
@@ -2659,33 +2663,33 @@ function App() {
               <div className="border-b border-gray-200 px-2 py-2.5 dark:border-slate-800">
                 <div role="group" aria-label="阅读面板" className="flex flex-wrap items-center gap-1">
                   {documentView?.view_type === 'pdf' && activePdfVersionId && (
-                    <button type="button" onClick={() => { if (viewerPanel !== 'visual') setSectionEvidence([]); setViewerPanel('visual'); }}
+                    <button type="button" onClick={() => switchReaderPanel('visual')}
                       aria-pressed={viewerPanel === 'visual'} className={readerTabStyle}>
                       图表与公式
                     </button>
                   )}
                   {documentView?.view_type === 'pdf' && activePdfVersionId && (
-                    <button type="button" onClick={() => setViewerPanel('profile')}
+                    <button type="button" onClick={() => switchReaderPanel('profile')}
                       aria-pressed={viewerPanel === 'profile'} className={readerTabStyle}>
                       {smartReading ? '智能阅读' : '文献卡片'}
                     </button>
                   )}
                   {!smartReading && documentView?.view_type === 'pdf' && activePdfVersionId && (
-                    <button type="button" onClick={() => setViewerPanel('sections')}
+                    <button type="button" onClick={() => switchReaderPanel('sections')}
                       aria-pressed={viewerPanel === 'sections'} className={readerTabStyle}>
                       章节原文
                     </button>
                   )}
                   {!smartReading && <button
                     type="button"
-                    onClick={() => setViewerPanel('summary')}
+                    onClick={() => switchReaderPanel('summary')}
                     aria-pressed={viewerPanel === 'summary'} className={readerTabStyle}
                   >
                     智能总结
                   </button>}
                   <button
                     type="button"
-                    onClick={() => setViewerPanel('annotations')}
+                    onClick={() => switchReaderPanel('annotations')}
                     aria-pressed={viewerPanel === 'annotations'} className={readerTabStyle}
                   >
                     标注{visibleAnnotations.length > 0 ? ` (${visibleAnnotations.length})` : ''}
@@ -2695,7 +2699,7 @@ function App() {
               <div className="p-3">
                 {smartReading && activePdfVersionId && (
                   <div hidden={viewerPanel !== 'profile'}>
-                    <SmartReading outline={outline} key={selectedDocument.id + activePdfVersionId}
+                    <SmartReading activeKey={sectionEvidence[0]?.readingKey} outline={outline} key={selectedDocument.id + activePdfVersionId}
                       documentId={selectedDocument.id} versionId={activePdfVersionId}
                       onSelectPassage={selectSectionPassage} />
                   </div>
@@ -2732,39 +2736,17 @@ function App() {
                   ) : (
                     <div className="space-y-2">
                       {visibleAnnotations.map(annotation => (
-                        <div key={annotation.id} data-annotation-id={annotation.id} className="rounded-lg border border-gray-200 bg-white p-3 text-xs dark:border-slate-700 dark:bg-slate-800">
-                          <div className="flex items-center justify-between gap-2">
-                            <button
-                              type="button"
-                              onClick={() => setPdfPageJump({ pageIndex: annotation.page_index })}
-                              className="font-medium text-brand-600 hover:underline"
-                            >
-                              {annotation.kind === 'highlight' ? '高亮' : '下划线'} · 第 {annotation.page_index + 1} 页
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => void removeAnnotation(annotation.id)}
-                              title="删除标注"
-                              className="rounded p-1 text-red-500 transition-colors hover:bg-red-50 hover:text-red-600 dark:hover:bg-red-900/20"
-                            >
-                              <Icon icon="solar:trash-bin-trash-bold" />
-                            </button>
-                          </div>
-                          {annotation.quote && (
-                            <p className="mt-1 line-clamp-3 text-gray-500 dark:text-slate-400" title={annotation.quote}>“{annotation.quote}”</p>
-                          )}
-                          {annotation.note && (
-                            <p className="mt-1 whitespace-pre-wrap text-gray-700 dark:text-slate-300">{annotation.note}</p>
-                          )}
-                          <button type="button" className="mt-2 text-brand-600 hover:underline dark:text-brand-300"
-                            onClick={() => setNoteDraft({
+                        <AnnotationCard key={annotation.id} annotation={annotation}
+                          onLocate={() => setPdfPageJump({ pageIndex: annotation.page_index, normalizedY: annotation.rects[0]?.[1] })}
+                          onEdit={note => marks.current?.update(annotation.id, { note })}
+                          onRemove={() => removeAnnotation(annotation.id)}
+                          onSaveNote={() => setNoteDraft({
                               kind: 'annotation', title: '第 ' + (annotation.page_index + 1) + ' 页 · ' + selectedDocument.metadata.filename,
                               body: '> ' + (annotation.quote || '原文标注').replace(/\n/g, '\n> ') + ' [1](#evidence-1)\n\n' + annotation.note,
                               sources: [{ id: annotation.document_id, filename: selectedDocument.metadata.filename,
                                 excerpt: annotation.quote, version_id: annotation.version_id, page_index: annotation.page_index,
                                 rects: annotation.rects, citation_number: 1, citation_precision: 'quote' }],
-                            })}>添加批注并存入笔记</button>
-                        </div>
+                          })} />
                       ))}
                     </div>
                   )
@@ -2928,22 +2910,6 @@ function App() {
             ))}
           </div>
         </div>
-      </Modal>
-
-      {/* 重命名文件对话框 */}
-      <Modal
-        title="重命名文件"
-        open={isRenameFileModalOpen}
-        onOk={handleRenameFileSubmit}
-        onCancel={() => setIsRenameFileModalOpen(false)}
-        okText="确认"
-        cancelText="取消"
-      >
-        <Input
-          placeholder="请输入新的文件名"
-          value={renameFileName}
-          onChange={(e) => setRenameFileName(e.target.value)}
-        />
       </Modal>
 
       {/* 编辑文件对话框 */}

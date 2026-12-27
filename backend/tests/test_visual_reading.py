@@ -102,6 +102,215 @@ class VisualReadingTest(TestCase):
         self.assertGreater(hit["rect"][0], .50)
         self.assertNotIn("Other material", hit["label"])
 
+    def test_skip_body_references_and_inline_prose_but_keep_numbered_assignment(self):
+        layout_pdf(self.path, [
+            (50, 700, 11, "Table 2 summarizes key statistics."),
+            (50, 680, 11, "Figure 5 in Appendix A.5."),
+            (50, 660, 11, "of stakeholder tuples s = (n, c), where"),
+            (50, 640, 11, "N = 8 and K = 3 for the baseline."),
+            (50, 620, 11, "x = y + 2 (3)"),
+        ])
+        hit, = self.discover("trial", pdf_version(self.path))["regions"]
+        self.assertEqual(hit["kind"], "formula")
+        self.assertIn("(3)", hit["label"])
+
+    def test_subpanel_references_in_prose_do_not_create_extra_figures(self):
+        layout_pdf(self.path, [
+            (130, 520, 10, "Fig. 11. Execution traces of the two agents."),
+            (100, 480, 11, "Figure 11-a shows the first agent making a series of requests."),
+            (100, 464, 11, "Figure 11-b shows an example of a repeated action."),
+            (100, 448, 11, "Figure 6 contrasts two successful runs."),
+            (100, 432, 11, "Figure 5 (a) illustrates this distribution."),
+            (130, 240, 10, "Figure 12-b. Measured error rates."),
+        ], "100 540 420 150 re S\n100 260 420 120 re S")
+        figures = self.discover("trial", pdf_version(self.path))["regions"]
+        self.assertEqual([f["label"] for f in figures], [
+            "Fig. 11. Execution traces of the two agents.",
+            "Figure 12-b. Measured error rates.",
+        ])
+
+    def test_visual_batches_keep_figures_before_and_after_page_boundary(self):
+        from PyPDF2 import PdfReader, PdfWriter
+        from visual_reading import _SCAN_PAGES
+
+        layout_pdf(self.path, [(130, 520, 10, "Fig. 1. Execution traces.")], "100 540 420 150 re S")
+        sample = PdfReader(io.BytesIO(self.path.read_bytes())).pages[0]
+        writer = PdfWriter()
+        expected_pages = [_SCAN_PAGES-1, _SCAN_PAGES, 2*_SCAN_PAGES-3]
+        for i in range(2*_SCAN_PAGES + 2):
+            if i in expected_pages:
+                writer.add_page(sample)
+            else:
+                writer.add_blank_page(650, 800)
+        with self.path.open("wb") as stream:
+            writer.write(stream)
+        version = pdf_version(self.path)
+        pages, offset = [], 0
+        for next_offset in (_SCAN_PAGES, 2*_SCAN_PAGES, None):
+            batch = self.discover("trial", version, offset)
+            self.assertEqual(batch["skipped"], [])
+            self.assertEqual(batch["next_offset"], next_offset)
+            pages.extend(item["page_index"] for item in batch["regions"] if item["kind"] == "figure")
+            offset = batch["next_offset"]
+        self.assertEqual(pages, expected_pages)
+
+    def test_only_join_unfinished_equations_at_the_column_break(self):
+        from visual_equations import equation_regions
+        rows = [("M = {rank(", (.25, .15, .52, .19)), ("x) ≤ k} (7)", (.56, .15, .82, .19))]
+        merged, = equation_regions(rows, [], [])
+        self.assertLess(merged[2][0], .25)
+        self.assertGreater(merged[2][2], .82)
+        self.assertTrue(merged[1].endswith("(7)"))
+        rows[0] = ("x = 2", rows[0][1])
+        self.assertEqual(len(list(equation_regions(rows, [], []))), 2)
+
+    def test_numbered_fraction_recovers_detached_number_and_both_operands(self):
+        layout_pdf(self.path, [
+            (100, 750, 11, "We record predictions for the following evaluation."),
+            (310, 714, 10, "TP"), (250, 706, 10, "Precision ="), (525, 706, 10, "(9)"),
+            (299, 698, 10, "TP + FP"),
+            (100, 677, 11, "Here we report an unrelated description."),
+        ], "298 710 m 346 710 l S")
+        version = pdf_version(self.path)
+        eq, = self.discover("trial", version)["regions"]
+        self.assertTrue(eq["label"].endswith("(9)"))
+        x, top, right, bottom = eq["rect"]
+        self.assertLess(x*650, 250)
+        self.assertLess(top*800, 79)
+        self.assertGreater(right*650, 535)
+        self.assertGreater(bottom*800, 104)
+        self.assertLess(bottom*800, 115)
+        reply = self.ask("trial", self.request(version_id=version, rect=eq["rect"], kind="formula"))
+        self.assertIn("FP", reply["source"]["excerpt"])
+        self.assertNotIn("unrelated", reply["source"]["excerpt"])
+
+    def test_exclude_pseudocode_table_cells_figure_labels_and_inline_statistics(self):
+        from visual_equations import equation_regions
+        rows = [
+            ("Algorithm 2: Update", (.12, .101, .40, .113)),
+            ("Input: counts", (.12, .12, .25, .13)),
+            ("1: x ← y", (.20, .14, .29, .15)),
+            ("z = x + 1", (.42, .16, .55, .17)),
+            ("F1 = 2 TP (3)", (.34, .34, .62, .35)),
+            ("p = 0.05", (.38, .45, .60, .46)),
+            ("sequence as PTS(G, Φ) = p ∈ Φ.", (.12, .57, .49, .59)),
+            ("https://example.test?id=123", (.28, .63, .69, .64)),
+            ("1 = Very high", (.43, .69, .57, .70)),
+            ("{s,r} ← L(c,P) (1)", (.35, .80, .90, .82)),
+        ]
+        boxes = [(0., .30, 1., .37), (0., .40, 1., .50)]
+        rules = [(.12, y, .85) for y in (.10, .115, .23)]
+        hit, = equation_regions(rows, boxes, rules)
+        self.assertEqual(hit[1], "{s,r} ← L(c,P) (1)")
+
+    def test_display_bands_preserve_numbered_system_and_separate_neighbours(self):
+        from visual_equations import equation_regions
+        rows = [
+            ("z ∼ π(x)", (.40, .11, .55, .12)),
+            ("v = V(z)", (.40, .124, .55, .134)),
+            ("(8)", (.85, .124, .88, .134)),
+            ("s = J(v)", (.40, .138, .55, .148)),
+            ("x = 1", (.39, .31, .52, .32)),
+            ("(9)", (.86, .31, .88, .32)),
+            ("y = 2 (10)", (.39, .324, .88, .334)),
+            ("p(x) ∝ exp(x)", (.38, .41, .56, .42)),
+        ]
+        system, first, second, unnumbered = equation_regions(rows, [], [])
+        self.assertTrue(system[1].endswith("(8)"))
+        self.assertLess(system[2][1], .11)
+        self.assertGreater(system[2][3], .148)
+        self.assertLessEqual(first[2][3], second[2][1])
+        self.assertEqual(unnumbered[1], "p(x) ∝ exp(x)")
+
+    def test_vector_figure_includes_all_caption_lines_but_no_following_prose(self):
+        layout_pdf(self.path, [
+            (100, 540, 10, "Figure 1. Comparison between automatic systems and human reviewers in our evaluation."),
+            (100, 528, 10, "The first two panels show automatic systems and the third shows the manual approach,"),
+            (100, 516, 10, "with scores from independent reviewers."),
+            (100, 488, 10, "Unrelated paragraph explaining prior work in depth."),
+        ], "100 565 440 175 re S")
+        version = pdf_version(self.path)
+        figure, = self.discover("trial", version)["regions"]
+        self.assertIn("independent reviewers.", figure["label"])
+        x, top, right, bottom = figure["rect"]
+        self.assertLess(x * 650, 100)
+        self.assertGreater(right * 650, 540)
+        self.assertLess(top * 800, 60)
+        self.assertGreater(bottom * 800, 286)
+        self.assertLess(bottom * 800, 303)
+        reply = self.ask("trial", self.request(version_id=version, rect=figure["rect"]))
+        self.assertIn("independent reviewers", reply["source"]["excerpt"])
+        self.assertNotIn("Unrelated", reply["source"]["excerpt"])
+
+    def test_three_rule_table_stops_before_body_even_with_large_row_gap(self):
+        layout_pdf(self.path, [
+            (218, 730, 10, "Table 1: Comparison with previous benchmarks."),
+            (105, 697, 10, "Dataset"), (445, 697, 10, "Resolved"),
+            (105, 660, 10, "New benchmark"), (445, 660, 10, "93"),
+            (105, 628, 10, "Unrelated prose immediately after the table."),
+            (105, 616, 10, "Table 1 shows the performance of the new benchmark."),
+        ], "\n".join(f"100 {y} m 550 {y} l S" for y in (710, 685, 650)))
+        version = pdf_version(self.path)
+        table, = self.discover("trial", version)["regions"]
+        x, top, right, bottom = table["rect"]
+        self.assertLess(x * 650, 100)
+        self.assertGreater(right * 650, 550)
+        self.assertLess(top * 800, 62)
+        self.assertGreater(bottom * 800, 152)
+        self.assertLess(bottom * 800, 163)
+        reply = self.ask("trial", self.request(version_id=version, rect=table["rect"]))
+        self.assertIn("93", reply["source"]["excerpt"])
+        self.assertNotIn("Unrelated", reply["source"]["excerpt"])
+
+    def test_caption_padding_follows_descenders_before_the_next_paragraph(self):
+        from visual_bounds import _padded
+        ink = Image.new("L", (500, 1000))
+        ink.paste(255, (100, 486, 400, 504))  # visible ink extends 4 px past the PDF box
+        ink.paste(255, (100, 516, 400, 530))
+        bounds = _padded((.2, .1, .8, .5), (0., 1.), ink, .016)
+        self.assertGreater(bounds[3], .506)
+        self.assertLess(bounds[3], .516)
+
+    def test_two_tables_with_captions_below_their_bottom_rules(self):
+        layout_pdf(self.path, [
+            (110, 704, 10, "First dataset"), (110, 664, 10, "First result"),
+            (150, 630, 10, "Table 3: Comparison across all datasets and the three experimental conditions."),
+            (245, 593, 10, "Second dataset"), (245, 563, 10, "Second result"),
+            (150, 530, 10, "Table 4: Comparison across all datasets and the two resource budgets."),
+        ], "\n".join(f"{x} {y} m {650-x} {y} l S" for x, ys in
+                    [(100, (720, 690, 650)), (240, (620, 580, 550))] for y in ys))
+        first, second = self.discover("trial", pdf_version(self.path))["regions"]
+        self.assertTrue(first["label"].startswith("Table 3"))
+        self.assertLess(first["rect"][1] * 800, 80)
+        self.assertLess(first["rect"][3] * 800, 180)
+        self.assertGreater(second["rect"][1] * 800, 172)
+        self.assertGreater(second["rect"][3] * 800, 272)
+
+    def test_side_by_side_figures_keep_their_own_captions(self):
+        layout_pdf(self.path, [
+            (50, 540, 10, "Figure 1: Accuracy on the first evaluation set."),
+            (350, 540, 10, "Figure 2: Scores on an independent data set."),
+            (350, 528, 10, "Each point is one run."),
+        ], "50 560 240 130 re S\n350 560 240 165 re S")
+        figures = self.discover("trial", pdf_version(self.path))["regions"]
+        left, right = sorted(figures, key=lambda fig: fig["rect"][0])
+        self.assertLess(left["rect"][2], .5)
+        self.assertGreater(right["rect"][0], .5)
+        self.assertNotIn("Each point", left["label"])
+        self.assertIn("Each point", right["label"])
+
+    def test_line_break_in_prose_does_not_add_duplicate_table(self):
+        layout_pdf(self.path, [
+            (100, 740, 10, "The evaluation results are grouped by task difficulty as detailed in"),
+            (100, 728, 10, "Table 5. This ensures that tasks across different groups are fairly"),
+            (100, 716, 10, "compared."),
+            (223, 680, 10, "Table 5. Distribution of tasks by difficulty."),
+            (110, 650, 10, "Dataset"), (110, 620, 10, "Results"),
+        ], "\n".join(f"100 {y} m 550 {y} l S" for y in (665, 640, 610)))
+        table, = self.discover("trial", pdf_version(self.path))["regions"]
+        self.assertIn("Distribution of tasks", table["label"])
+        self.assertGreater(table["rect"][1] * 800, 100)
+
     def test_reuse_only_configured_official_flash(self):
         with patch.dict(os.environ, {"DEEPSEEK_API_KEY": "test-only"}, clear=True):
             self.assertTrue(self.discover("trial", self.version)["vision_available"])

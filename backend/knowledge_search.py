@@ -14,6 +14,10 @@ RRF_K = 60
 
 
 def default_folder_id(folders):
+    # Older catalogs identify the default folder by its original display name.
+    for folder in folders:
+        if folder.get("is_default") and not folder.get("parent_id"):
+            return folder["id"]
     return next((folder["id"] for folder in folders
                  if folder.get("name") == "默认文件夹" and not folder.get("parent_id")), None)
 

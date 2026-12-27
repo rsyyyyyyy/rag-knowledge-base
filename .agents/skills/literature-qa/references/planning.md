@@ -23,9 +23,11 @@ action 为 summary、introduction、explain、translate、compare、synthesis �
 {"type":"T3","question":"比较两篇论文的评估方法","status":"ready","target":{"folder_ids":[],"document_ids":["doc_a","doc_b"]},"coverage":"per_document","queries":[{"document_id":"doc_a","query":"How does the first study evaluate agents?","keywords":["agent evaluation"]},{"document_id":"doc_b","query":"How does the second study evaluate agents?","keywords":["agent evaluation"]}]}
 
 coverage 只能取 global 或 per_document。
-- 单篇、统一找答案、有没有、哪些论文涉及某主题用 global。指定单篇时 queries 中的 document_id 为该 ID。多篇统一找答案时用 null 和一条通用查询。
+- 仅对希望发现多篇相关文献的 global 提问（如“哪些论文研究了智能体安全”）增加顶层字段 "diversify_documents":true。统一寻找事实答案、指定单篇或 per_document 时省略此字段。
+- query 保留学术实体和用户给出的约束，keywords 优先收录原文可能使用的术语和缩写。不要把推测的答案或数据写入检索条件。文献、文件夹和章节范围仅用结构化字段传递。
+- 单篇、统一找答案、有没有、哪些论文涉及某主题用 global。指定单篇时 queries 必须恰好一条，document_id 为该 ID。同篇内有多个子问题时合并为一条英文 query，不能按子问题拆成多条。多篇统一找答案时用 null 和一条通用查询。
 - 逐篇回答、指定论文之间的比较、所有论文的某个维度归纳用 per_document。明确指定多篇时按 target.document_ids 顺序每篇恰好一条查询。全库或文件夹逐篇时只给一个 document_id 为 null 的模板，不枚举目录。
-- queries 非空。每条含 document_id、query（英文，最多 500 字符）、keywords（1 至 6 个英文术语）。只在明确指定章节时增加 section（字符串，如 "3"）。没有限制时省略 section。
+- queries 非空。每条含 document_id、query（英文，最多 500 字符）、keywords（1 至 6 个英文术语）。section 是强制过滤条件，只有用户将该篇的所有子问题都限定在同一章节时才填写（字符串，如 "3"）。若仅某个子问题提到章节，或需要跨章、联合表格与其他章节核对，保留章节提示在 query 中，必须省略 section。不要将单个事实的所在位置误作整题的阅读范围。
 
 ## 目标与异常
 

@@ -1,4 +1,7 @@
-import { useEffect, useRef, useState } from 'react';
+import { UnderlinePicker } from './UnderlinePicker';
+import { AnnotationHover } from './AnnotationHover';
+import { annotationHitTest } from './annotationHitTest';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { message } from 'antd';
 import type { AnnotationDraft, AnnotationKind, PdfAnnotation } from '../services/api';
 
@@ -7,13 +10,15 @@ type Popup = { pick: Picked; x: number; y: number; existing?: PdfAnnotation };
 const colors = [['黄色', '#facc15'], ['绿色', '#4ade80'], ['蓝色', '#60a5fa'], ['粉色', '#f472b6']];
 const tool = 'h-7 rounded-md px-1.5 text-xs hover:bg-slate-100 dark:hover:bg-slate-700';
 
-export function AnnotationTools({ scroller, annotations, mode, setMode, create, update, remove }: {
+export function AnnotationTools({ scroller, annotations, mode, setMode, create, update, remove, underlineColor, onUnderlineColor }: {
   scroller: HTMLDivElement; annotations: PdfAnnotation[]; mode: AnnotationKind | null;
   setMode: (kind: AnnotationKind | null) => void;
+  underlineColor: string; onUnderlineColor: (color: string) => void;
   create: (draft: AnnotationDraft) => void;
   update?: (id: string, draft: AnnotationDraft) => void;
   remove?: (id: string) => void;
 }) {
+  const hitTest = useMemo(() => annotationHitTest(annotations), [annotations]);
   const [popup, show] = useState<Popup | null>(null);
   const [editing, edit] = useState(false);
   const [note, setNote] = useState('');
@@ -31,7 +36,7 @@ export function AnnotationTools({ scroller, annotations, mode, setMode, create, 
     close();
   }
   function mark(target: Popup, kind: AnnotationKind) {
-    save(target, kind, kind === 'underline' ? '#2563eb' : '#facc15');
+    save(target, kind, kind === 'underline' ? underlineColor : '#facc15');
   }
   function saveNote() {
     if (!popup || (!note.trim() && !popup.existing)) return;
@@ -75,12 +80,7 @@ export function AnnotationTools({ scroller, annotations, mode, setMode, create, 
         return;
       }
       if (!window.getSelection()?.isCollapsed) return;
-      const page = (event.target as Element).closest<HTMLElement>('[data-pdf-page]');
-      if (!page) return;
-      const box = page.getBoundingClientRect();
-      const x = (event.clientX - box.left) / box.width, y = (event.clientY - box.top) / box.height;
-      const existing = [...annotations].reverse().find(a => a.page_index === Number(page.dataset.pdfPage) - 1 &&
-        a.rects.some(([l,t,r,b]) => x >= l && x <= r && y >= t && y <= b));
+      const existing = hitTest(event)?.annotation;
       if (existing) {
         show({ pick: existing, existing, x: event.clientX, y: event.clientY });
         setNote(existing.note);
@@ -126,7 +126,7 @@ export function AnnotationTools({ scroller, annotations, mode, setMode, create, 
     if (popup?.existing && !annotations.some(a => a.id === popup.existing?.id)) show(null);
   }, [annotations, popup]);
 
-  if (!popup) return null;
+  if (!popup) return <AnnotationHover scroller={scroller} hitTest={hitTest} />;
   const { existing, x, y } = popup;
   const width = Math.min(editing ? 294 : existing ? 292 : 252, window.innerWidth - 16);
   const height = editing ? 152 : 42;
@@ -136,22 +136,30 @@ export function AnnotationTools({ scroller, annotations, mode, setMode, create, 
       top: Math.max(8, Math.min(y > height + 10 ? y - height - 8 : y + 26, window.innerHeight - height - 8)) }}
     onMouseDown={e => { if (!editing) e.preventDefault(); }}>
     {editing ? <>
-      <textarea autoFocus aria-label="标注笔记" maxLength={5000} placeholder="写下想法…" value={note}
+      <textarea autoFocus aria-label="批注内容" maxLength={5000} placeholder="写下想法…" value={note}
         onKeyDown={e => { if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') saveNote(); }}
         onChange={e => setNote(e.target.value)}
         className="block h-24 w-full resize-none rounded-md bg-transparent p-2 text-sm outline-none" />
       <div className="flex justify-end gap-2">
         <button className={tool} onClick={close}>取消</button>
-        <button disabled={!existing && !note.trim()} className="rounded-md bg-brand-600 px-3 text-xs text-white disabled:opacity-50" onClick={saveNote}>保存笔记</button>
+        <button disabled={!existing && !note.trim()} className="rounded-md bg-brand-600 px-3 text-xs text-white disabled:opacity-50" onClick={saveNote}>保存批注</button>
       </div>
     </> : <div className="flex items-center justify-between">
       {colors.map(([name,color]) => <button key={color} aria-label={name + '高亮'} title={name + '高亮' + (name === '黄色' ? ' (H)' : '')}
         className="grid size-6 place-items-center rounded-full hover:bg-slate-100 dark:hover:bg-slate-700"
         onClick={() => save(popup, 'highlight', color)}>
-        <span className="size-4 rounded-full" style={{ backgroundColor: color, outline: existing?.color === color ? '1px solid currentColor' : undefined, outlineOffset: 2 }} />
+        <span className="size-4 rounded-full" style={{ backgroundColor: color, outline: existing?.kind === 'highlight' && existing.color === color ? '1px solid currentColor' : undefined, outlineOffset: 2 }} />
       </button>)}
-      <button className={tool + ' font-semibold underline decoration-blue-500 decoration-2 underline-offset-2'} title="下划线 (U)" aria-label="添加下划线" onClick={() => mark(popup, 'underline')}>U</button>
-      <button className={tool} title={existing?.note || '添加笔记 (N)'} onClick={() => edit(true)}>{existing?.note ? '编辑' : '笔记'}</button>
+      <UnderlinePicker color={existing?.kind === 'underline' ? existing.color : underlineColor} below={y < 110}
+        onPick={color => {
+          onUnderlineColor(color);
+          save(popup, 'underline', color);
+        }}>
+        <button type="button" className={tool + ' font-semibold underline decoration-2 underline-offset-2'}
+          style={{ textDecorationColor: underlineColor }} title="下划线 (U)" aria-label="添加下划线"
+          onClick={() => mark(popup, 'underline')}>U</button>
+      </UnderlinePicker>
+      <button className={tool} title={existing?.note || '添加批注 (N)'} onClick={() => edit(true)}>{existing?.note ? '编辑' : '批注'}</button>
       <button className={tool} onClick={async () => {
         try { await navigator.clipboard.writeText(popup.pick.quote); close(); }
         catch { message.error('复制失败，请使用系统复制快捷键。'); }

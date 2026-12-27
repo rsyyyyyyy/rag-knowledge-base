@@ -1,3 +1,7 @@
+import { underlineRows } from './underlineRows';
+import { pdfEvidence, type EvidenceSelection } from './pdfEvidence';
+import { UnderlinePicker } from './UnderlinePicker';
+import { readUnderlineColor, rememberUnderlineColor } from './underlineColors';
 import { AnnotationTools } from './AnnotationTools';
 import {
   getDocument, GlobalWorkerOptions, TextLayer,
@@ -43,6 +47,7 @@ class StandardFontReader {
 
 export interface PdfPageJump {
   pageIndex: number;
+  normalizedY?: number;
   title?: string;
   destination?: { x?: number; y?: number };
 }
@@ -107,7 +112,7 @@ type PageRect = NonNullable<Source['rects']>[number];
 const emptyRects: PageRect[] = [];
 
 const PdfPage = memo(function PdfPage({
-  page, pageNumber, ratio, requestPage, scroller, width, rects,
+  page, pageNumber, ratio, requestPage, scroller, width, rects, outline,
   annotations,
 }: {
   page?: PDFPageProxy;
@@ -117,6 +122,7 @@ const PdfPage = memo(function PdfPage({
   scroller: HTMLDivElement | null;
   width: number;
   rects: PageRect[];
+  outline: boolean;
   annotations: PdfAnnotation[];
 }) {
   const frame = useRef<HTMLDivElement>(null);
@@ -225,8 +231,8 @@ const PdfPage = memo(function PdfPage({
       {rects.length > 0 && (
         <div className="pointer-events-none absolute inset-0 peer-empty:hidden" aria-label="原文证据高亮">
           {rects.map(([left, top, right, bottom], index) => (
-            <div key={index} className={bottom - top > .065 ? 'absolute' : 'absolute bg-yellow-300/55'} style={{
-              boxShadow: bottom - top > .065 ? 'inset 0 0 0 2px #2563eb' : undefined,
+            <div key={index} className={outline || bottom - top > .065
+              ? 'absolute ring-2 ring-inset ring-blue-600' : 'absolute rounded-[2px] bg-yellow-300/50 mix-blend-multiply'} style={{
               left: `${left * 100}%`, top: `${top * 100}%`,
               width: `${(right - left) * 100}%`, height: `${(bottom - top) * 100}%`,
             }} />
@@ -238,14 +244,14 @@ const PdfPage = memo(function PdfPage({
         // Composite the whole mark once so overlaps keep the same tint.
         <div key={annotation.id} className="pointer-events-none absolute inset-0"
           style={{ opacity: annotation.kind === 'highlight' ? 0.35 : 1 }}>
-          {annotation.rects.map((rect, index) => {
+          {(annotation.kind === 'underline' ? underlineRows(annotation.rects) : annotation.rects).map((rect, index) => {
             const [x0, y0, x1, y1] = rect;
             const box = {
               left: `${x0 * 100}%`, top: `${y0 * 100}%`,
               width: `${(x1 - x0) * 100}%`, height: `${(y1 - y0) * 100}%`,
             };
             const style = annotation.kind === 'underline'
-              ? { ...box, borderBottom: `3px solid ${annotation.color}` }
+              ? { ...box, borderBottom: `2px solid ${annotation.color}`, transform: 'translateY(1px)' }
               : { ...box, backgroundColor: annotation.color };
             return (
               <div
@@ -263,7 +269,7 @@ const PdfPage = memo(function PdfPage({
 }, (a, b) =>
   a.page === b.page && a.pageNumber === b.pageNumber && a.ratio === b.ratio &&
   a.width === b.width && a.scroller === b.scroller && a.requestPage === b.requestPage &&
-  a.rects.length === b.rects.length && a.rects.every((rect, i) => rect === b.rects[i]) &&
+  a.outline === b.outline && a.rects.length === b.rects.length && a.rects.every((rect, i) => rect === b.rects[i]) &&
   a.annotations.length === b.annotations.length && a.annotations.every((item, i) => item === b.annotations[i]));
 
 // Pages have a fixed pixel width until the next React commit. Remember the
@@ -295,6 +301,11 @@ export default function PdfReferencePreview({
   annotations = [], onCreateAnnotation, onUpdateAnnotation, onRemoveAnnotation,
 }: PdfReferencePreviewProps) {
   const [annotationMode, setAnnotationMode] = useState<AnnotationKind | null>(null);
+  const [underlineColor, setUnderlineColor] = useState<string>(readUnderlineColor);
+  function pickUnderlineColor(color: string) {
+    setUnderlineColor(color);
+    rememberUnderlineColor(color);
+  }
   const [preview, setPreview] = useState<{ pdf: PDFDocumentProxy; initialPage: PDFPageProxy } | null>(null);
   const [pages, setPages] = useState(new Map<number, PDFPageProxy>());
   const focusedPage = focusedCitation === undefined ? undefined
@@ -327,15 +338,8 @@ export default function PdfReferencePreview({
   const [viewportHeight, setViewportHeight] = useState(0);
   const [zoom, setZoom] = useState(1);
   const anchor = useRef<ReturnType<typeof readingPoint>>(null);
-  const [selected, setSelected] = useState<{ selectionId?: number; index: number }>();
-  const highlights = new Map<number, PageRect[]>();
-  for (const source of sources) {
-    const index = source.page_index;
-    if (index === undefined || !Number.isInteger(index) || index < 0 || index >= totalPages) continue;
-    const rects = highlights.get(index) ?? [];
-    rects.push(...(source.rects ?? []));
-    highlights.set(index, rects);
-  }
+  const [selected, setSelected] = useState<EvidenceSelection>();
+  const { evidence, target, localSelection } = pdfEvidence(sources, totalPages, selectionId, focusedCitation, selected);
   const annotationsByPage = new Map<number, PdfAnnotation[]>();
   for (const annotation of annotations) {
     if (annotation.kind === 'note') continue;
@@ -343,23 +347,6 @@ export default function PdfReferencePreview({
     current.push(annotation);
     annotationsByPage.set(annotation.page_index, current);
   }
-  const evidence = sources.flatMap((source, index) => {
-    const pageIndex = source.page_index;
-    const rects = source.rects ?? [];
-    const top = rects.length ? Math.min(...rects.map(rect => rect[1])) : 0;
-    const bottom = rects.length ? Math.max(...rects.map(rect => rect[3])) : 1;
-    const centerX = rects.length
-      ? (Math.min(...rects.map(rect => rect[0])) + Math.max(...rects.map(rect => rect[2]))) / 2
-      : 0.5;
-    return pageIndex !== undefined && highlights.has(pageIndex) ? [{
-      index, pageIndex, top, centerY: (top + bottom) / 2, centerX,
-      number: source.citation_number,
-      precision: !source.rects?.length ? '仅页码' : source.citation_precision === 'fragment' ? '片段高亮' : '原文高亮',
-    }] : [];
-  }).sort((a, b) => a.pageIndex - b.pageIndex || a.top - b.top);
-  const localSelection = selected && selected.selectionId === selectionId ? selected : undefined;
-  const target = (localSelection && evidence.find(item => item.index === localSelection.index))
-    || (focusedCitation !== undefined && evidence.find(item => item.number === focusedCitation)) || evidence[0];
   const firstEvidencePage = target?.pageIndex;
   const firstEvidenceCenterY = target?.centerY ?? 0.5;
   const firstEvidenceCenterX = target?.centerX ?? 0.5;
@@ -430,8 +417,10 @@ export default function PdfReferencePreview({
     const button = initialButton.current;
     const list = button?.parentElement;
     if (list && button) {
-      list.scrollTop += button.getBoundingClientRect().top - list.getBoundingClientRect().top
-        + (button.offsetHeight - list.clientHeight) / 2;
+      const itemBounds = button.getBoundingClientRect();
+      const listBounds = list.getBoundingClientRect();
+      if (itemBounds.top < listBounds.top) list.scrollTop += itemBounds.top - listBounds.top;
+      else if (itemBounds.bottom > listBounds.bottom) list.scrollTop += itemBounds.bottom - listBounds.bottom;
     }
     jumpToEvidence(scroller, firstEvidencePage, firstEvidenceCenterY, firstEvidenceCenterX);
   }, [scroller, canRead, selectionId, localSelection, firstEvidencePage, firstEvidencePageReady, firstEvidenceCenterY, firstEvidenceCenterX]);
@@ -440,7 +429,8 @@ export default function PdfReferencePreview({
     if (!scroller || !canRead || !pageJump) return;
     if (pageJump.pageIndex < 0 || pageJump.pageIndex >= totalPages) return;
     if (!pageJump.title) {
-      scrollToPdfPosition(scroller, pageJump.pageIndex, 0, 8);
+      scrollToPdfPosition(scroller, pageJump.pageIndex, pageJump.normalizedY ?? 0,
+        pageJump.normalizedY === undefined ? 8 : scroller.clientHeight / 3);
       return;
     }
     let active = true;
@@ -498,8 +488,8 @@ export default function PdfReferencePreview({
         </div>
         {onCreateAnnotation && (
           <div role="group" aria-label="标注工具" className="flex items-center gap-0.5 rounded-lg bg-slate-100 p-0.5 dark:bg-slate-800">
-            {(['highlight', 'underline'] as const).map(kind => (
-              <button key={kind} type="button" aria-pressed={annotationMode === kind}
+            {(['highlight', 'underline'] as const).map(kind => {
+              const button = <button key={kind} type="button" aria-pressed={annotationMode === kind}
                 title={annotationMode === kind ? '退出连续标注 (Esc)' : kind === 'highlight' ? '连续高亮 · 划词后按 H 单次高亮' : '连续下划线 · 划词后按 U 单次标注'}
                 className="flex h-7 items-center gap-1 rounded-md px-2 transition-colors hover:bg-white aria-pressed:bg-white aria-pressed:text-brand-700 aria-pressed:shadow-sm dark:hover:bg-slate-700 dark:aria-pressed:bg-slate-600 dark:aria-pressed:text-white"
                 onMouseDown={event => event.preventDefault()}
@@ -509,11 +499,17 @@ export default function PdfReferencePreview({
                 }}>
                 <svg aria-hidden="true" width="15" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
                   {kind === 'highlight' ? <path d="m3 9 7-7 4 4-7 7-4-4Zm1 1-2 3h4" /> : <path d="M4 2v5a4 4 0 0 0 8 0V2" />}
-                  <path d="M2 14.5h12" stroke={kind === 'highlight' ? '#eab308' : '#3b82f6'} strokeWidth="2" />
+                  <path d="M2 14.5h12" stroke={kind === 'highlight' ? '#eab308' : underlineColor} strokeWidth="2" />
                 </svg>
                 {kind === 'highlight' ? '高亮' : '下划线'}
-              </button>
-            ))}
+              </button>;
+              return kind === 'highlight' ? button : (
+                <UnderlinePicker key={kind} color={underlineColor} below
+                  onPick={color => { pickUnderlineColor(color); setAnnotationMode('underline'); }}>
+                  {button}
+                </UnderlinePicker>
+              );
+            })}
           </div>
         )}
         <a href={url} target="_blank" rel="noopener noreferrer" title="打开原文件" aria-label="打开原文件"
@@ -523,14 +519,14 @@ export default function PdfReferencePreview({
           </svg>
         </a>
         {evidence.length > 0 && (
-          <div className={evidence.length === 1 ? 'flex' : 'flex max-h-16 w-full flex-wrap gap-1 overflow-auto'} aria-label="引用片段">
-            {evidence.map(({ index, pageIndex, number, precision }) => (
+          <div className={evidence.length === 1 ? 'flex' : 'flex max-h-20 w-full flex-wrap gap-1 overflow-auto'} aria-label="引用片段">
+            {evidence.map(({ index, pageIndex, number, precision, label }) => (
               <button key={index} type="button" ref={index === target?.index ? initialButton : undefined}
-                title={`片段 ${index + 1} · 第 ${pageIndex + 1} 页 · ${precision}`}
+                title={label ? `${label} · 第 ${pageIndex + 1} 页` : `片段 ${index + 1} · 第 ${pageIndex + 1} 页 · ${precision}`}
                 aria-pressed={index === target?.index}
                 onClick={() => setSelected({ selectionId, index })}
                 className="rounded-md bg-slate-100 px-2 py-1 text-xs hover:underline aria-pressed:bg-amber-100 aria-pressed:text-amber-900 dark:bg-slate-800 dark:aria-pressed:bg-amber-900/50 dark:aria-pressed:text-amber-200">
-                {evidence.length > 1 && `[${number ?? index + 1}] `}第 {pageIndex + 1} 页
+                {evidence.length > 1 && `[${number ?? index + 1}] `}{label && `${label} · `}第 {pageIndex + 1} 页
               </button>
             ))}
           </div>
@@ -538,6 +534,7 @@ export default function PdfReferencePreview({
       </div>
       {scroller && onCreateAnnotation && <AnnotationTools key={url} scroller={scroller} annotations={annotations}
         mode={annotationMode} setMode={setAnnotationMode} create={onCreateAnnotation}
+        underlineColor={underlineColor} onUnderlineColor={pickUnderlineColor}
         update={onUpdateAnnotation} remove={onRemoveAnnotation} />}
       <div ref={setScroller} tabIndex={0} aria-label="PDF 全文页面"
         className="min-h-0 flex-1 overflow-auto overscroll-contain [overflow-anchor:none] rounded bg-slate-200 dark:bg-slate-800">
@@ -548,7 +545,8 @@ export default function PdfReferencePreview({
           {Array.from({ length: totalPages }, (_, index) => (
             <PdfPage key={index + 1} page={pages.get(index + 1)} pageNumber={index + 1}
               ratio={initialRatio} requestPage={requestPage} scroller={scroller}
-              width={availableWidth * zoom} rects={highlights.get(index) ?? emptyRects}
+              width={availableWidth * zoom} rects={target?.pageIndex === index ? target.rects : emptyRects}
+              outline={target?.pageIndex === index && target.outline}
               annotations={annotationsByPage.get(index) ?? []} />
           ))}
         </div>}

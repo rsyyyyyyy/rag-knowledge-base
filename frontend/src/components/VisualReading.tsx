@@ -12,10 +12,9 @@ import { readVisualStream } from '../services/visualStream';
 type Rect = NonNullable<Source['rects']>[number];
 interface Region {
   page_index: number;
-  kind: 'figure' | 'table' | 'formula' | 'custom';
+  kind: 'figure' | 'table' | 'formula';
   label: string;
   rect: Rect;
-  estimated: boolean;
 }
 interface VisualIndex {
   regions: Region[];
@@ -45,12 +44,42 @@ interface Props {
   onSaveNote?: (body: string, sources: Source[]) => void;
 }
 
-const labels = { figure: '插图', table: '表格', formula: '公式', custom: '手动选区' };
+const labels = { figure: '插图', table: '表格', formula: '公式' };
+function regionTitle(item: Region) {
+  const number = item.kind === 'formula'
+    ? item.label.match(/(?:^|\s)[（(]\s*((?:[a-z]\.)?\d+(?:[.-]\d+)*[a-z]?)\s*[)）]\s*$/i)?.[1]
+    : item.label.match(/^(?:fig(?:ure)?\.?|table|图|表)\s*([A-Z]?\d+(?:[.-]\d+)*|[IVXLCDM]+)/i)?.[1];
+  const type = labels[item.kind];
+  return number ? type + ' ' + number : type;
+}
+
+// Show the original typesetting. A PDF's text layer often places a fraction's
+// numerator and denominator on separate rows, or omits the operator entirely.
+function FormulaPreview({ item, src }: { item: Region; src: string }) {
+  const [pageRatio, setPageRatio] = useState(0.75);
+  const [left, top, right, bottom] = item.rect;
+  const w = right - left, h = bottom - top;
+  const ratio = pageRatio * w / h;
+  if (!pageRatio) return <span className="mt-1 line-clamp-2 break-words">{item.label}</span>;
+  return (
+    <span className="mt-1.5 block rounded bg-white py-1">
+      <span className="relative mx-auto block w-full overflow-hidden"
+        style={{ aspectRatio: ratio, maxWidth: Math.min(94 * ratio, 1100 * w) }}>
+        <img src={src} alt={regionTitle(item) + '原文'} loading="lazy" decoding="async" draggable={false}
+          className="pointer-events-none absolute max-w-none"
+          onLoad={({ currentTarget }) => setPageRatio(currentTarget.naturalWidth / currentTarget.naturalHeight)}
+          onError={() => setPageRatio(0)}
+          style={{ left: -100 * left / w + '%', top: -100 * top / h + '%',
+            width: 100 / w + '%', height: 100 / h + '%' }} />
+      </span>
+    </span>
+  );
+}
+
 const suggestions = {
   table: '提取关键实验数据，比较各方法与基线的差异，写出计算过程。',
   figure: '解释图中标记、趋势和关键结论，明确哪些数值能从图中读出。',
   formula: '解释这个公式中的符号、运算步骤和含义，标出无法确认的部分。',
-  custom: '提取选区的主要信息和数值，并说明可以得到哪些结论。',
 };
 const outline = 'rounded-lg border border-gray-300 px-2 py-1.5 text-xs hover:border-brand-500 disabled:opacity-50 dark:border-slate-600';
 const action = 'rounded-lg bg-brand-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-brand-700 disabled:opacity-50';
@@ -77,7 +106,7 @@ function VisualResult({ result, onPreview, onSaveNote }: Pick<Props, 'onPreview'
     (n === 1 ? '核对选区' : '正文') + (source.page_index == null ? '' : ' · 第 ' + (source.page_index + 1) + ' 页');
   const preview = (n: number, source: Source) => {
     setActiveNumber(n);
-    onPreview(source);
+    onPreview(n === 1 ? { ...source, preview_outline: true } : source);
   };
   function save() {
     const body = [result.question + ' [1](#evidence-1)', title + (result.model_label ? ' · ' + result.model_label : ''),
@@ -132,11 +161,11 @@ function VisualResult({ result, onPreview, onSaveNote }: Pick<Props, 'onPreview'
 function CropDialog({ src, page, initial, onSelect, onClose }: {
   src: string;
   page: number;
-  initial?: Rect;
-  onSelect: (region: Region) => void;
+  initial: Rect;
+  onSelect: (rect: Rect) => void;
   onClose: () => void;
 }) {
-  const [rect, setRect] = useState<Rect | null>(initial ?? null);
+  const [rect, setRect] = useState<Rect | null>(initial);
   const [status, setStatus] = useState<'loading' | 'error' | 'ready'>('loading');
   const start = useRef<[number, number] | null>(null);
   const valid = rect && rect[2]-rect[0] >= .005 && rect[3]-rect[1] >= .005;
@@ -154,13 +183,13 @@ function CropDialog({ src, page, initial, onSelect, onClose }: {
   }
 
   return (
-    <Modal open zIndex={10100} width={830} style={{ top: 20 }} title={'第 ' + page + ' 页 · 框选图表或公式'}
+    <Modal open zIndex={10100} width={830} style={{ top: 20 }} title={'第 ' + page + ' 页 · 调整范围'}
       onCancel={onClose} footer={(
         <div className="flex flex-wrap justify-end gap-2">
           <button type="button" className={outline} onClick={() => setRect([0, 0, 1, 1])}>选中整页</button>
           <button type="button" className={outline} onClick={onClose}>取消</button>
           <button type="button" className={action} disabled={!valid || status !== 'ready'} onClick={() => {
-            if (rect) onSelect({ page_index: page-1, kind: 'custom', label: '手动框选', rect, estimated: false });
+            if (rect) onSelect(rect);
           }}>使用选区</button>
         </div>
       )}>
@@ -196,9 +225,10 @@ function Reader({ documentId, versionId, onPreview, onSaveNote }: Props) {
   const [retry, setRetry] = useState(0);
   const [scanning, setScanning] = useState(true);
   const [scanError, setScanError] = useState('');
+  const [keyword, setKeyword] = useState('');
   const [filter, setFilter] = useState('');
-  const [page, setPage] = useState('1');
-  const [selecting, setSelecting] = useState<false | 'new' | 'adjust'>(false);
+  const [adjusting, setAdjusting] = useState(false);
+  const questionBox = useRef<HTMLTextAreaElement>(null);
   const [selected, setSelected] = useState<Region | null>(null);
   const [question, setQuestion] = useState('');
   const [vision, setVision] = useState(false);
@@ -238,6 +268,10 @@ function Reader({ documentId, versionId, onPreview, onSaveNote }: Props) {
     void fetch(base + query + '&offset=' + offset, { signal: controller.signal })
       .then(readResponse<VisualIndex>).then(data => {
         if (controller.signal.aborted) return;
+        const next = data.next_offset;
+        if (next !== null && (!Number.isInteger(next) || next <= offset || next >= data.page_count)) {
+          throw new Error('扫描返回的页码无效，已保留之前的结果。');
+        }
         setIndex(previous => {
           if (!previous) return data;
           // A settings refresh re-reads the current batch of the same immutable PDF.
@@ -247,10 +281,14 @@ function Reader({ documentId, versionId, onPreview, onSaveNote }: Props) {
           };
           return { ...data, regions: [...previous.regions, ...data.regions], skipped: [...previous.skipped, ...data.skipped] };
         });
+        // Publish each batch immediately. Keep the current offset on failure so
+        // retry resumes here, and let unmount cancel the in-flight request.
+        if (next === null) setScanning(false);
+        else setOffset(next);
       }).catch(reason => {
-        if (!controller.signal.aborted) setScanError(reason instanceof Error ? reason.message : '图表扫描失败。');
-      }).finally(() => {
-        if (!controller.signal.aborted) setScanning(false);
+        if (controller.signal.aborted) return;
+        setScanError(reason instanceof Error ? reason.message : '图表扫描失败。');
+        setScanning(false);
       });
     return () => controller.abort();
   }, [base, query, offset, retry]);
@@ -263,8 +301,7 @@ function Reader({ documentId, versionId, onPreview, onSaveNote }: Props) {
     setPassages([]);
     setDraft('');
     setCancelled(false);
-    setPage(String(region.page_index+1));
-    setSelecting(false);
+    setAdjusting(false);
     setSelected(region);
     if (!refining && region !== selected) setQuestion('');
     if (region !== selected) setResult(null);
@@ -272,6 +309,7 @@ function Reader({ documentId, versionId, onPreview, onSaveNote }: Props) {
     onPreview({
       id: documentId, filename: index.filename, document_version_id: versionId, version_id: versionId,
       page_index: region.page_index, rects: [region.rect], excerpt: region.label, citation_precision: 'fragment',
+      preview_outline: true,
     });
   }
 
@@ -349,7 +387,7 @@ function Reader({ documentId, versionId, onPreview, onSaveNote }: Props) {
       setDraft('');
       setPassages([]);
       setResult({ ...reply, question: prompt });
-      if (!browsingPassage.current) onPreview(reply.source);
+      if (!browsingPassage.current) onPreview({ ...reply.source, preview_outline: true });
     } catch (reason) {
       if (!controller.signal.aborted) setError(reason instanceof TypeError ? '后端连接失败或中断，请检查服务和网络。'
         : reason instanceof Error ? reason.message : '选区解读失败。');
@@ -362,86 +400,95 @@ function Reader({ documentId, versionId, onPreview, onSaveNote }: Props) {
     }
   }
 
-  const matches = index?.regions.filter(item => !filter || item.kind === filter) ?? [];
-  const pageOk = index && Number.isInteger(Number(page)) && Number(page) >= 1 && Number(page) <= index.page_count;
+  const normalize = (s: string) => s.normalize('NFKC').toLowerCase().replace(/\s+/g, '');
+  const term = normalize(keyword);
+  const formulaNumber = term.match(/^(?:公式|eq(?:uation)?\.?)\(?((?:[a-z]\.)?\d+(?:[.-]\d+)*[a-z]?)\)?$/)?.[1];
+  const matches = index?.regions.filter(item => (!filter || item.kind === filter) &&
+    (formulaNumber ? normalize(regionTitle(item)) === '公式' + formulaNumber
+      : !term || normalize(regionTitle(item) + ' ' + item.label).includes(term))) ?? [];
   const sendImage = vision && index?.vision_available;
   const suggestCompatible = /HTTP (400|404|422)|没有返回|超时|中断|兼容模式|未在规定时间|未继续输出|总时限/.test(error)
     && !error.startsWith('本地提取');
   return (
-    <section aria-label="图表与公式阅读" className="space-y-4 text-sm text-slate-800 dark:text-slate-100">
+    <section aria-label="图表与公式阅读" className="space-y-3 text-sm text-slate-800 dark:text-slate-100">
       {index && (
         <>
-          <div className="flex flex-wrap items-center gap-2">
-            <label className="flex items-center gap-1 text-xs">
-              第
-              <input type="number" min={1} max={index.page_count} value={page} onChange={event => setPage(event.target.value)}
-                className="w-16 rounded-md border border-gray-300 bg-transparent p-1 text-center dark:border-slate-600" />
-              / {index.page_count} 页
-            </label>
-            <button type="button" className={outline} disabled={!pageOk} onClick={() => setSelecting('new')}>手动框选</button>
-          </div>
-          {selecting && pageOk && (
-            <CropDialog page={Number(page)} src={base + '/page/' + (Number(page)-1) + query}
-              initial={selecting === 'adjust' ? selected?.rect : undefined}
-              onClose={() => setSelecting(false)} onSelect={region => {
-                if (selecting === 'adjust' && selected && selected.page_index === region.page_index) {
-                  const adjusted = { ...region, kind: selected.kind, label: selected.label };
-                  setIndex(previous => previous && {
-                    ...previous, regions: previous.regions.map(item => item === selected ? adjusted : item),
-                  });
-                  choose(adjusted, true);
-                } else choose(region);
+          {adjusting && selected && (
+            <CropDialog page={selected.page_index + 1} src={base + '/page/' + selected.page_index + query}
+              initial={selected.rect} onClose={() => setAdjusting(false)} onSelect={rect => {
+                const adjusted = { ...selected, rect };
+                setIndex(previous => previous && {
+                  ...previous, regions: previous.regions.map(item => item === selected ? adjusted : item),
+                });
+                choose(adjusted, true);
               }} />
           )}
           <div className="space-y-2">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <p className="text-xs font-medium">已扫描 {index.next_offset ?? index.page_count} 页 · {matches.length} 处候选</p>
-              <select value={filter} aria-label="筛选候选类型" className="rounded border border-gray-300 p-1 text-xs dark:border-slate-600 dark:bg-slate-800"
-                onChange={event => setFilter(event.target.value)}>
-                <option value="">全部类型</option>
-                <option value="table">表格</option>
-                <option value="figure">插图</option>
-                <option value="formula">公式</option>
-              </select>
-            </div>
-            <div className="max-h-48 space-y-1 overflow-auto">
-              {matches.map((item, i) => (
-                <button type="button" key={i} aria-pressed={selected === item}
-                  onClick={() => choose(item)}
-                  className={'block w-full rounded-md border p-2 text-left text-xs ' + (selected === item
-                    ? 'border-brand-500 bg-brand-50 dark:bg-brand-900/30'
-                    : 'border-transparent bg-gray-50 hover:border-brand-300 dark:bg-slate-800')}>
-                  <span className="font-medium text-brand-700 dark:text-brand-300">
-                    第 {item.page_index+1} 页 · {labels[item.kind]}{item.estimated ? ' · 估计范围' : ''}
-                  </span>
-                  <span className="mt-1 line-clamp-2 break-words">{item.label}</span>
+            <div role="group" aria-label="筛选候选类型" className="flex flex-wrap items-center gap-1">
+              {(['', 'figure', 'table', 'formula'] as const).map(kind => (
+                <button key={kind} type="button" aria-pressed={filter === kind}
+                  onClick={() => setFilter(kind)}
+                  className="rounded-md px-1.5 py-1 text-xs text-slate-500 hover:bg-slate-100 aria-pressed:bg-brand-100 aria-pressed:text-brand-700 dark:text-slate-300 dark:hover:bg-slate-700 dark:aria-pressed:bg-brand-900/40 dark:aria-pressed:text-brand-300">
+                  {kind ? labels[kind] : '全部'} <span className="tabular-nums">{kind ? index.regions.filter(r => r.kind === kind).length : index.regions.length}</span>
                 </button>
               ))}
-              {!matches.length && <p className="text-xs text-gray-500">暂未识别出匹配内容，可以手动框选。</p>}
             </div>
-            {index.next_offset !== null && !scanning && !scanError && (
-              <button type="button" className={link} onClick={() => setOffset(index.next_offset ?? 0)}>
-                继续扫描第 {index.next_offset+1} 页起的内容
-              </button>
-            )}
-            {!!index.skipped.length && <p className="text-xs text-amber-700">第 {index.skipped.map(p => p+1).join('、')} 页未能自动识别，可手动框选。</p>}
+            <input type="search" aria-label="查找图表或公式" placeholder="搜索编号或标题，如 公式 3" value={keyword}
+              onChange={event => setKeyword(event.target.value)}
+              className="h-8 w-full rounded-lg border border-slate-200 bg-white px-2 text-xs dark:border-slate-600 dark:bg-slate-800" />
+            <div role="status" className="text-xs text-slate-500 dark:text-slate-400">
+              {scanning && index.next_offset !== null ? '正在扫描' : '已扫描'} {index.next_offset ?? index.page_count} / {index.page_count} 页
+            </div>
+            <div className="max-h-64 divide-y divide-slate-200 overflow-y-auto dark:divide-slate-700">
+              {matches.map(item => (
+                <button type="button" key={[item.page_index, item.kind, ...item.rect, item.label].join(':')}
+                  aria-pressed={selected === item} onClick={() => choose(item)} title={item.kind === 'formula' ? regionTitle(item) : item.label}
+                  className="block w-full rounded-md px-2 py-2 text-left text-xs hover:bg-slate-100 aria-pressed:bg-brand-50 dark:hover:bg-slate-800 dark:aria-pressed:bg-brand-900/30">
+                  <span className="flex items-center gap-1.5">
+                    <span className="font-semibold text-brand-700 dark:text-brand-300">{regionTitle(item)}</span>
+                    <span className="ml-auto tabular-nums text-slate-500 dark:text-slate-400">第 {item.page_index+1} 页</span>
+                  </span>
+                  {item.kind === 'formula'
+                    ? <FormulaPreview item={item} src={base + '/page/' + item.page_index + query} />
+                    : <span className="mt-1 line-clamp-2 break-words leading-5">{item.label}</span>}
+                </button>
+              ))}
+              {!matches.length && !scanError && (
+                <p className="py-2 text-xs text-gray-500">
+                  {scanning ? '正在查找后续页面…' : keyword ? '已扫描的范围内没有匹配结果。' : '当前范围未识别到匹配内容。'}
+                </p>
+              )}
+            </div>
+            {!!index.skipped.length && <p className="text-xs text-amber-700">第 {index.skipped.map(p => p+1).join('、')} 页未能自动识别。</p>}
           </div>
         </>
       )}
-      {scanning && <p role="status" className="text-xs text-gray-500">正在本地识别图表和公式…</p>}
+      {scanning && !index && <p role="status" className="text-xs text-gray-500">正在本地识别图表和公式…</p>}
       {scanError && <p role="alert" className="text-xs text-red-600">{scanError} <button type="button" className={link} onClick={() => setRetry(n => n+1)}>重试</button></p>}
       {selected && (
-        <div className="space-y-3 border-t border-gray-200 pt-3 dark:border-slate-700">
+        <section aria-label="当前对象分析" className="space-y-3 rounded-xl border border-slate-200 bg-white p-3 dark:border-slate-700 dark:bg-slate-800">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <span className="font-semibold">第 {selected.page_index+1} 页 · {labels[selected.kind]}</span>
-            <button type="button" className={link} onClick={() => { setPage(String(selected.page_index+1)); setSelecting('adjust'); }}>调整范围</button>
+            <span className="font-semibold">{regionTitle(selected)} · 第 {selected.page_index+1} 页</span>
+            <button type="button" className={link} onClick={() => setAdjusting(true)}>调整范围</button>
           </div>
           <button type="button" className={outline} onClick={() => void submit('extract')} disabled={busy}>本地提取文字和表格</button>
-          <textarea aria-label="图表问题" value={question} onChange={event => setQuestion(event.target.value)}
-            className="block w-full rounded-lg border border-gray-300 bg-transparent p-2 text-sm dark:border-slate-600"
-            rows={3} maxLength={1200} placeholder="输入关于所选区域的问题…" />
-          <button type="button" onClick={() => setQuestion(suggestions[selected.kind])}
-            className={link + ' text-left'}>填入示例 · {suggestions[selected.kind]}</button>
+          <div className="relative rounded-lg border border-slate-200 bg-white focus-within:border-brand-500 focus-within:ring-2 focus-within:ring-brand-500/10 dark:border-slate-600 dark:bg-slate-900">
+            <textarea aria-label="图表问题" ref={questionBox} value={question}
+              onChange={event => setQuestion(event.target.value)}
+              onKeyDown={event => {
+                if (event.key !== 'Tab' || event.shiftKey || event.ctrlKey || event.metaKey || event.altKey ||
+                    event.nativeEvent.isComposing || question || event.repeat) return;
+                event.preventDefault();
+                setQuestion(suggestions[selected.kind]);
+              }}
+              className="block w-full resize-y bg-transparent p-2.5 text-sm leading-5 outline-none placeholder:text-slate-400"
+              rows={4} maxLength={1200} placeholder={suggestions[selected.kind]} />
+            {!question && <button type="button" tabIndex={-1} aria-label="填入示例问题"
+              onClick={() => { setQuestion(suggestions[selected.kind]); questionBox.current?.focus(); }}
+              className="absolute bottom-2 right-3 flex items-center gap-1 text-[11px] text-slate-500 hover:text-brand-600 dark:text-slate-400">
+              <kbd className="rounded border border-slate-200 px-1 font-sans dark:border-slate-600">Tab</kbd> 填入
+            </button>}
+          </div>
           <fieldset disabled={busy} className="space-y-2 rounded-lg border border-slate-200 p-2.5 text-xs leading-5 dark:border-slate-700">
             <legend className="px-1 font-medium">AI 提问设置</legend>
             {index?.vision_available ? (
@@ -511,7 +558,7 @@ function Reader({ documentId, versionId, onPreview, onSaveNote }: Props) {
             {draft && <p className="whitespace-pre-wrap break-words rounded-lg bg-gray-50 p-3 leading-6 dark:bg-slate-800">{draft}</p>}
             {result && <VisualResult result={result} onPreview={onPreview} onSaveNote={result.partial ? undefined : onSaveNote} />}
           </div>
-        </div>
+        </section>
       )}
     </section>
   );

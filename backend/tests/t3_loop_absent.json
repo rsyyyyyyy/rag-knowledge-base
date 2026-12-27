@@ -1,0 +1,97 @@
+[
+  {
+    "id": 31,
+    "group": "absent",
+    "paper": "Agent-as-a-Judge.pdf",
+    "question": "DevAI 的三名人工评审各自实际领到的时薪是多少？",
+    "query": "Actual hourly amount paid to each of the three human evaluators of DevAI",
+    "expect": "absent",
+    "gold": "缺少三人的实际支付时薪；15美元是估算假设，不能当作实付金额。",
+    "source": "第11页 4.4，15 USD minimum wage (assuming ...)；全文未见实付明细。",
+    "first": [
+      "block_e40064771114167d89b6a2fdd0927585",
+      "block_54039133b9ee9082f7b6f6aadbee9f15"
+    ],
+    "reserve": [
+      "block_1cc684882ba0b788ab37bbdd687518a5",
+      "block_971ff4bb6ee056c73b2192e3ebbc76b4",
+      "block_d2753bf2082517fb5c50cab062b252e3"
+    ]
+  },
+  {
+    "id": 32,
+    "group": "absent",
+    "paper": "AgentProcessBench.pdf",
+    "question": "AgentProcessBench 人工标注专家的平均年龄是多少岁？",
+    "query": "Mean age in years of the human expert annotators in AgentProcessBench",
+    "expect": "absent",
+    "gold": "缺少标注专家年龄及均值，标注一致率不能代替。",
+    "source": "第5页 3.2 仅列流程与一致率；全文核查年龄及人口统计项。",
+    "first": [
+      "block_90e5db4cc49e312efb6658083f65d3de",
+      "block_32ea8bdb85741602793c5c140d86a8fb"
+    ],
+    "reserve": [
+      "block_cf034f9c42bc69916365889f6b865609",
+      "block_c83bb8dfc4be71c44a38ec839ad9b643",
+      "block_6b66ff2869fa3da08246ab7fdfc95b27"
+    ]
+  },
+  {
+    "id": 33,
+    "group": "absent",
+    "paper": "MAS-ProVe.pdf",
+    "question": "论文报告 DyLAN 在 AIME24 上单题端到端耗时的 P95 是多少秒？",
+    "query": "95th percentile of per-question end to end DyLAN latency on AIME24 in seconds",
+    "expect": "absent",
+    "gold": "没有以秒为单位的P95延迟；不得拿平均Token或准确率推算。",
+    "source": "第6页表4按Token消耗分析成本；全文核查延迟百分位。",
+    "first": [
+      "block_2f6957322016120bf20b30bb61181ac6",
+      "block_f44ea67885e9656687daf42c73700ec1"
+    ],
+    "reserve": [
+      "block_5a8822a5f7cc26e2bf89a5063d962dbc",
+      "block_f1e67d88f9d11468570afb191aae5b5b",
+      "block_3f99b527bad1e54fef67f3dcb97698a9"
+    ]
+  },
+  {
+    "id": 34,
+    "group": "absent",
+    "paper": "SkillCoach.pdf",
+    "question": "SkillCoach 的 SFT 实验具体用了哪种型号的 GPU、多少张卡？",
+    "query": "GPU accelerator model and number of GPUs used for SkillCoach supervised fine tuning",
+    "expect": "absent",
+    "gold": "论文未报告该训练使用的 GPU 型号和卡数，不能把参数量或框架名当硬件配置。",
+    "source": "实验设置与附录全文核查加速卡和显卡型号。",
+    "first": [
+      "block_45eb44a2c8af5678cac2ef36cfd2380f",
+      "block_d7851fa6ba51ec02b0ac7ccbcc34ed79"
+    ],
+    "reserve": [
+      "block_fa9aaaead775673929cf8fec14b1d542",
+      "block_516e17df88d3624f63a6affac97c4860",
+      "block_02fd76a7f8f1ded1607bdc69c47a8064"
+    ]
+  },
+  {
+    "id": 35,
+    "group": "absent",
+    "paper": "SWE-bench Goes Live!.pdf",
+    "question": "构建首版 SWE-bench-Live 的全部 Docker 环境总共耗了多少千瓦时电？",
+    "query": "Total electricity consumption in kilowatt hours for the Docker environment builds in the initial SWE-bench-Live release",
+    "expect": "absent",
+    "gold": "未报告总电耗，不能由实例数、美元金额或构建时长直接换算。",
+    "source": "第3章环境构建流程与全文电耗单位核查。",
+    "first": [
+      "block_7d7b30a3cceab30d784bcbe1bc539b53",
+      "block_c9ca6693dcbec1c5d610240aeb7d0aa4"
+    ],
+    "reserve": [
+      "block_cba1512384e2a417b2df2028d3b5c0f0",
+      "block_306193509f5f50d0df3f9242b7132072",
+      "block_d08be3ae629dd0c1f5cf8f6869dcb8e2"
+    ]
+  }
+]

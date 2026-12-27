@@ -38,6 +38,7 @@ def make_pdf(*lines):
 
 
 class RetrievalIntegrationTest(TestCase):
+    @patch.dict(os.environ, {"RAG_CHILD_SEARCH": "0", "RAG_CHROMA_DIR": ""})
     def test_retrieval_and_evidence(self):
         with tempfile.TemporaryDirectory(prefix="rag-retrieval-", ignore_cleanup_errors=True) as directory:
             previous = os.environ.get("RAG_DATA_DIR")
@@ -149,6 +150,33 @@ class RetrievalIntegrationTest(TestCase):
             usage=SimpleNamespace(total_tokens=12),
         )
 
+        # The experimental path consumes one classification and only cites the selected originals.
+        from task_entry import Classification
+        from t3_retrieval import Retrieval
+        query = dict(document_id=aurora, query="What is the duration?", keywords=["duration"])
+        task = Classification(type="T3", question="电池持续多久？", status="ready", coverage="global",
+                              target=dict(document_ids=[aurora], folder_ids=[]), queries=[query])
+        passage = dict(section["evidence"][0], excerpt="Battery duration was exactly 37 hours.")
+        result = Retrieval([aurora], [], [], [passage])
+        with patch("app.CHILD_SEARCH", True), patch("app.get_deepseek_client") as factory, patch(
+            "app.plan_question", side_effect=AssertionError("T3 must not plan twice")
+        ), patch("task_entry.classify", return_value=(task, 5)), patch(
+            "t3_retrieval.execute_t3", return_value=result
+        ) as retrieve:
+            answer_call = factory.return_value.chat.completions.create
+            answer_call.return_value = SimpleNamespace(
+                choices=[SimpleNamespace(message=SimpleNamespace(content="持续 37 小时 [ID:1]。"))],
+                usage=SimpleNamespace(total_tokens=12))
+            t3 = checked(client.post("/api/chat", json={"question": "电池持续多久？"}))
+            retrieve.assert_called_once()
+            self.assertEqual(t3["reading"]["task"], "T3")
+            self.assertEqual(t3["token_usage"], 17)
+            self.assertEqual([s["id"] for s in t3["sources"]], [aurora])
+            self.assertIn("#evidence-1", t3["answer"])
+            self.assertIn("37 hours", answer_call.call_args.kwargs["messages"][-1]["content"])
+
+        self.check_t3_agent(client, task, passage)
+
         # A configured answer provider must also handle RAG planning without a second API key.
         alternate = SimpleNamespace(model="other-chat", label="Other", provider="custom", extra_body=None)
         with patch("app.resolve_model", return_value=alternate), patch("app.client_for") as factory, patch(
@@ -199,6 +227,8 @@ class RetrievalIntegrationTest(TestCase):
         self.assertIn("目前没有", empty["answer"])
         folder("默认")
         default_id = folder("默认文件夹")
+        self.assertEqual([f["id"] for f in checked(client.get("/api/folders"))["folders"] if f["is_default"]],
+                         [default_id])
         root_doc = upload("default-folder-entry.txt", b"Fixture reserved for exact folder name resolution.", default_id)
         wait_for({root_doc})
         exact, _ = ask("知识库中的默认文件夹有哪些文件", "documents", folders=["默认文件夹"])
@@ -211,6 +241,24 @@ class RetrievalIntegrationTest(TestCase):
         self.assertEqual(catalog["model_used"], "local-catalog")
         self.assertIn("Energy", catalog["answer"])
         self.assertIn("默认文件夹", catalog["answer"])
+
+        # The catalog name can change without moving the original or losing unfiled entries.
+        checked(client.put("/api/documents/" + root_doc + "/move", params={"folder_id": ""}))
+        renamed = checked(client.put("/api/folders/" + default_id, params={"name": "我的文库"}))
+        self.assertTrue(renamed["folder"]["is_default"])
+        checked(client.delete("/api/folders/" + default_id), 400)
+        checked(client.put("/api/folders/" + default_id, params={"name": "Energy"}), 400)
+        rename = {"operation": "rename", "doc_ids": root_doc}
+        checked(client.post("/api/documents/batch", params={**rename, "new_name": "wrong.pdf"}), 400)
+        checked(client.post("/api/documents/batch", params={**rename, "new_name": "读书记录.txt"}))
+        for path in ("/api/documents", "/api/documents/search"):
+            items = checked(client.get(path, params={"folder_id": default_id}))["documents"]
+            self.assertEqual([(d["id"], d["metadata"]["filename"]) for d in items], [(root_doc, "读书记录.txt")])
+        self.assertEqual(client.get("/api/documents/" + root_doc + "/file").content,
+                         b"Fixture reserved for exact folder name resolution.")
+        changed, _ = ask("我的文库中有哪些文献", "documents", folders=["我的文库"])
+        self.assertIn("读书记录.txt", changed["answer"])
+
         exists, _ = ask("Aurora Protocol.pdf这个文献，是删除了吗？", "file_status", names=["Aurora Protocol.pdf"])
         self.assertIn("Aurora Protocol.pdf · Energy · 可检索", exists["answer"])
         missing, _ = ask("能否找一下 missing.pdf", "file_status", names=["missing.pdf"])
@@ -499,6 +547,92 @@ class RetrievalIntegrationTest(TestCase):
             "version_id": hashlib.sha256(original).hexdigest(),
         }))
         self.check_archived_pdf(client)
+
+    def check_t3_agent(self, client, task, passage):
+        """Exercise the real HTTP, citation and history paths with a scripted agent."""
+        from t3_chat import Review
+        from t3_retrieval import Batch, Retrieval
+
+        doc = passage["id"]
+        hit = dict(child_id="candidate", document_id=doc)
+        batch = Batch(task.queries[0].query, ["duration"], [doc], [hit], [hit], [], {})
+        first = dict(passage, excerpt="Unverified first-pass result")
+        retrieval = Retrieval([doc], [batch], [], [first])
+        for stream in (False, True):
+            for stop in (False, True):
+                with self.subTest(agent=True, stream=stream, stop=stop):
+                    report = {"mode": "agent", "tool_count": 2}
+                    text = ("未报告实际测量方法 [ID:1]。" if stop else "持续 37 小时 [ID:1]。")
+                    source = dict(passage, citation_number=1, page_index=1,
+                                  rects=[[0.1, 0.1, 0.4, 0.2]])
+
+                    def review(*args, progress=None, **kwargs):
+                        if progress:
+                            progress("read_parent", "正在核对相邻原文", 2)
+                        return Review(sources=[source], notes="已核对事实", report=report,
+                                      tokens=81, terminal_text=text if stop else "")
+
+                    thread_id = client.post("/api/chat/threads").json()["id"]
+                    payload = {"question": task.question, "thread_id": thread_id, "document_ids": [doc]}
+                    with patch("app.CHILD_SEARCH", True), patch("app.get_deepseek_client") as factory, patch(
+                        "task_entry.classify", return_value=(task, 5)
+                    ), patch("t3_retrieval.execute_t3", return_value=retrieval), patch(
+                        "t3_chat.assess_retrieval", side_effect=review
+                    ) as assess:
+                        create = factory.return_value.chat.completions.create
+                        usage = SimpleNamespace(total_tokens=12)
+                        if stream:
+                            create.return_value.__enter__.return_value = create.return_value
+                            create.return_value.__iter__.return_value = [
+                                SimpleNamespace(usage=None, choices=[SimpleNamespace(
+                                    delta=SimpleNamespace(content=text))]),
+                                SimpleNamespace(usage=usage, choices=[]),
+                            ]
+                        else:
+                            create.return_value = SimpleNamespace(
+                                choices=[SimpleNamespace(message=SimpleNamespace(content=text))], usage=usage)
+                        response = client.post("/api/chat", params={"stream": stream}, json=payload)
+                        self.assertEqual(response.status_code, 200, response.text)
+                        assess.assert_called_once()
+                        if stop:
+                            create.assert_not_called()
+                        else:
+                            create.assert_called_once()
+                            context = create.call_args.kwargs["messages"][-1]["content"]
+                            self.assertIn("已核对事实", context)
+                            self.assertIn("37 hours", context)
+                            self.assertNotIn(first["excerpt"], context)
+                    if stream:
+                        frames = [json.loads(line) for line in response.iter_lines()]
+                        kinds = [frame["type"] for frame in frames]
+                        self.assertNotIn("error", kinds, frames)
+                        self.assertEqual(kinds[-1], "end")
+                        progress = next(frame for frame in frames if frame.get("stage") == "read_parent")
+                        self.assertEqual(progress["type"], "progress")
+                        self.assertEqual(progress["round"], 2)
+                        self.assertEqual(progress["message"], "正在核对相邻原文")
+                        self.assertLess(frames.index(progress), kinds.index("text"))
+                        answer = next((f["content"] for f in frames if f["type"] == "answer"),
+                                      "".join(f["content"] for f in frames if f["type"] == "text"))
+                        sources = next(f["sources"] for f in frames if f["type"] == "sources")
+                        result = frames[-1]
+                    else:
+                        result = response.json()
+                        answer, sources = result["answer"], result["sources"]
+                    self.assertEqual(result["token_usage"], 5 + 81 + (0 if stop else 12))
+                    self.assertEqual(result["reading"]["agent"]["tool_count"], 2)
+                    self.assertEqual(result["route"], "evidence")
+                    self.assertIn(text.partition(" [ID:")[0], answer)
+                    self.assertIn("[1](#evidence-1)", answer)
+                    self.assertNotIn("[ID:", answer)
+                    self.assertEqual([s["id"] for s in sources], [doc])
+                    self.assertEqual(sources[0]["rects"], source["rects"])
+                    self.assertEqual(sources[0]["page_index"], 1)
+                    self.assertEqual(sources[0]["excerpt"], passage["excerpt"])
+                    saved = client.get("/api/chat/threads/" + thread_id).json()["turns"]
+                    self.assertEqual(len(saved), 1)
+                    self.assertEqual(saved[0]["answer"], answer)
+                    self.assertEqual(saved[0]["sources"], sources)
 
     def check_archived_pdf(self, client):
         import app

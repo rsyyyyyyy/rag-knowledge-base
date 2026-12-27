@@ -75,6 +75,29 @@ class EntryTest(TestCase):
         self.assertIn("Example", answer)
         self.assertIn("[第 4 页](#library/a/v1/3)", answer)
 
+    def test_t3_plan_can_be_repaired_once_without_widening_scope(self):
+        client = Mock()
+        call = client.chat.completions.create
+        snapshot = dict(available_documents=[], working_state={}, folders=[], catalog_truncated=False)
+
+        def plan(doc, count):
+            query = dict(document_id=doc, query="cost and accuracy", keywords=["cost", "accuracy"])
+            payload = dict(type="T3", status="ready", question="cost and accuracy", coverage="global",
+                           target=dict(document_ids=[doc], folder_ids=[]), queries=[query] * count)
+            msg = SimpleNamespace(content=json.dumps(payload))
+            return SimpleNamespace(choices=[SimpleNamespace(message=msg)], usage=SimpleNamespace(total_tokens=11))
+
+        call.side_effect = [plan("a", 2), plan("a", 1)]
+        task, tokens = classify(client, "test", "question", [], snapshot)
+        self.assertEqual(tokens, 22)
+        self.assertEqual(task.target.document_ids, ["a"])
+        for second in [plan("b", 1), plan("a", 2)]:
+            call.reset_mock()
+            call.side_effect = [plan("a", 2), second]
+            with self.assertRaises(ValueError):
+                classify(client, "test", "question", [], snapshot)
+            self.assertEqual(call.call_count, 2)
+
     def test_general_classification_keeps_focus_and_group(self):
         self.ask(["document_list"])
         self.assertIn("Alice", self.ask(["authors"], ["a"]))

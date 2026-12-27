@@ -4,12 +4,15 @@ import math
 from concurrent.futures import ThreadPoolExecutor
 from functools import lru_cache
 from threading import Lock
+from time import perf_counter
 
-from search_text import index_text, match_expression
+from search_text import index_text, match_expression, terms
 
 COLLECTION = "hierarchy_children_bge_small_en_v15_v2_sentences"
 RRF_K = 60
 RERANK_DEPTH = 16
+LANE_DEPTH = 30
+GUARANTEED = 3
 logger = logging.getLogger(__name__)
 
 # Only active children are visible, even if an interrupted vector update left stale IDs.
@@ -48,6 +51,25 @@ def prepare_fts(db):
     index_terms(db)
 
 
+def keyword_expression(keywords):
+    """Match phrases and their components. Only tokenizer output goes into FTS syntax."""
+    phrases, words = [], []
+    for keyword in keywords:
+        tokens = list(terms(keyword))[:12]
+        if len(tokens) > 1:
+            phrases.append(" ".join(tokens))
+        words.extend(tokens)
+    return " OR ".join(f'"{token}"' for token in dict.fromkeys(phrases + words[:48]))
+
+
+def shortlist(hits, depth=RERANK_DEPTH):
+    """Reserve each lane's top three, then fill in RRF order, retaining the true RRF rank."""
+    head = [h for h in hits if min(h["rank_signals"].values()) <= GUARANTEED]
+    kept = {h["child_id"] for h in head}
+    head.extend(h for h in hits if h["child_id"] not in kept)
+    return sorted(head[:depth], key=lambda h: h["rrf_rank"])
+
+
 class ChildIndex:
     def __init__(self, catalog, collection, embed, translate=None, rerank=None):
         self.catalog = catalog
@@ -79,46 +101,56 @@ class ChildIndex:
                 self.collection.delete(ids=stale[start:start+512])
             return {"active": len(rows), "embedded": len(missing), "removed": len(stale)}
 
-    def _vector(self, query, generations, limit):
+    def _vector(self, query, generations, limit, sections=None):
+        where = {"index_generation": {"$in": generations}}
+        if sections is not None:
+            where = {"$and": [where, {"section_id": {"$in": sorted(sections)}}]}
         hits = self.collection.query(
             query_embeddings=[self.query_vector(query)], n_results=limit,
-            where={"index_generation": {"$in": generations}}, include=["distances"])
+            where=where, include=["distances"])
         return dict(zip(hits["ids"][0], hits["distances"][0], strict=True))
 
     @staticmethod
-    def _lexical(db, query, generations, limit):
-        expression = match_expression(query)
+    def _lexical(db, query, generations, limit, sections=None, keywords=None):
+        expression = match_expression(query) if keywords is None else keyword_expression(keywords)
         if not expression:
             return {}
+        clause, params = "", [expression, *generations]
+        if sections is not None:
+            clause = f" AND b.section_id IN ({','.join('?' for _ in sections)})"
+            params.extend(sections)
         return dict(db.execute(f"""
             SELECT b.id,bm25(child_fts,0,1,0.35) AS score
             FROM child_fts JOIN reading_blocks b ON b.rowid=child_fts.rowid AND b.id=child_fts.child_id
-            WHERE child_fts MATCH ? AND b.generation IN ({','.join('?' for _ in generations)})
+            WHERE child_fts MATCH ? AND b.generation IN ({','.join('?' for _ in generations)}) {clause}
             ORDER BY score,b.id LIMIT ?
-        """, (expression, *generations, limit)))
+        """, (*params, limit)))
 
-    def search(self, question, active, limit, mode="hybrid", *, use_rerank=True):
+    def search(self, question, active, limit, mode="hybrid", *, use_rerank=True,
+               keywords=None, sections=None, stats=None):
         """Rank only in-scope children. Never treat a distance or RRF score as confidence."""
         query = question.strip()
-        if not active or not query or limit <= 0:
+        if not active or not query or limit <= 0 or (sections is not None and not sections):
             return []
         if mode not in ("hybrid", "vector", "bm25"):
             raise ValueError("Unknown child retrieval mode")
         original = query
-        if self.translate:
+        planned = keywords is not None
+        if self.translate and not planned:
             try:
                 query = self.translate(original) or original
             except Exception:
                 logger.warning("Local translation failed, using original query", exc_info=True)
         lexical_query = query if query == original else query + " " + original
         generations = [g for g, _ in active.values()]
-        pool = min(300, max(20, limit * 3))
+        pool = LANE_DEPTH if planned else min(300, max(20, limit * 3))
+        started = perf_counter()
         lexical, vector = {}, {}
         with self.catalog.connect() as db:
             if mode == "hybrid":
                 with ThreadPoolExecutor(max_workers=1) as executor:
-                    future = executor.submit(self._vector, query, generations, pool)
-                    lexical = self._lexical(db, lexical_query, generations, pool)
+                    future = executor.submit(self._vector, query, generations, pool, sections)
+                    lexical = self._lexical(db, lexical_query, generations, pool, sections, keywords)
                     try:
                         vector = future.result()
                     except Exception:
@@ -126,9 +158,12 @@ class ChildIndex:
                             raise
                         logger.warning("Vector search unavailable, using BM25", exc_info=True)
             elif mode == "vector":
-                vector = self._vector(query, generations, pool)
+                vector = self._vector(query, generations, pool, sections)
             else:
-                lexical = self._lexical(db, lexical_query, generations, pool)
+                lexical = self._lexical(db, lexical_query, generations, pool, sections, keywords)
+            if stats is not None:
+                stats.update(vector_count=len(vector), lexical_count=len(lexical),
+                             recall_ms=round((perf_counter()-started)*1000, 2))
             ranks = {}
             for lane, scores in (("lexical", lexical), ("vector", vector)):
                 for rank, key in enumerate(scores, 1):
@@ -141,11 +176,13 @@ class ChildIndex:
             marks = ",".join("?" for _ in ordered)
             rows = {row[0]: row for row in db.execute(CHILDREN + f" AND b.id IN ({marks})", ordered)}
             rerank = self.rerank if use_rerank and mode == "hybrid" else None
-            collect = max(limit, RERANK_DEPTH) if rerank else limit
+            depth = limit if planned else RERANK_DEPTH
+            collect = max(limit, depth) if rerank else limit
             results = []
             for key in ordered:
                 row = rows.get(key)
-                if not row or active.get(row[1]) != (row[2], row[9]):
+                if (not row or active.get(row[1]) != (row[2], row[9])
+                        or sections is not None and row[3] not in sections):
                     continue
                 results.append(dict(retrieval_query=query, child_id=key, document_id=row[1], generation=row[2],
                                     section_id=row[3], parent_block_id=row[4], page_start=row[5],
@@ -153,21 +190,38 @@ class ChildIndex:
                                     start_char=row[10], end_char=row[11], rank_signals=ranks[key],
                                     fusion_score=fused[key] if mode == "hybrid" else None,
                                     distance=vector.get(key), bm25=lexical.get(key)))
-                if len(results) == collect:
+                if not planned and len(results) == collect:
                     break
+            if planned:
+                for rank, hit in enumerate(results, 1):
+                    hit["rrf_rank"] = rank
+                if stats is not None:
+                    stats["fused_count"] = len(results)
+                    stats["lanes"] = {
+                        lane: [h["child_id"] for h in sorted(
+                            (h for h in results if lane in h["rank_signals"]),
+                            key=lambda h: h["rank_signals"][lane])]
+                        for lane in ("vector", "lexical")}
+                    stats["rrf"] = [h["child_id"] for h in results]
+                results = shortlist(results, depth)
+            scoring = perf_counter()
             if rerank and len(results) > 1:
                 # Only score the validated head. Keep the tail in RRF order for broad searches.
-                head = results[:RERANK_DEPTH]
+                head = results[:depth]
                 try:
                     scores = [float(s) for s in rerank(query, head)]
                     if len(scores) != len(head) or not all(map(math.isfinite, scores)):
                         raise ValueError("Invalid cross-encoder scores")
                     for rank, (hit, score) in enumerate(zip(head, scores), 1):
-                        hit.update(rrf_rank=rank, rerank_score=score)
+                        hit.setdefault("rrf_rank", rank)
+                        hit["rerank_score"] = score
                     results[:len(head)] = sorted(head, key=lambda h: -h["rerank_score"])
                 except Exception:
                     logger.warning("Child reranking unavailable, keeping RRF order", exc_info=True)
-                results = results[:limit]
+            if stats is not None:
+                stats.update(rerank_ms=round((perf_counter()-scoring)*1000, 2),
+                             reranked=bool(results and "rerank_score" in results[0]))
+            results = results[:limit]
             if results:
                 selected = {item["child_id"]: item for item in results}
                 for item in results:

@@ -26,6 +26,21 @@ def render_source(source):
     return f"【{source['citation_number']} {filename}{page}】\n{escape_source_markers(source['excerpt'])}"
 
 
+def direct_material(sources, *, compact=False):
+    """Repeated page headers need not consume the single-pass budget for a whole paper."""
+    if not compact:
+        return '\n---\n'.join(map(render_source, sources))
+    lines, last = [], None
+    for source in sources:
+        page = (source['id'], source.get('page_index'))
+        if page != last:
+            lines.append(render_source(source))
+            last = page
+        else:
+            lines.append(f"【{source['citation_number']} 】{escape_source_markers(source['excerpt'])}")
+    return '\n'.join(lines)
+
+
 def packs(texts, budget):
     """Split overlong entries without dropping text; pack in original order."""
     batch, used = [], 0
@@ -108,7 +123,7 @@ def sample_originals(numbers, by_number, limit):
     return '\n'.join(lines)
 
 
-def prepare_full_context(sources, question, client, model, budget=DEFAULT_BUDGET):
+def prepare_full_context(sources, question, client, model, budget=DEFAULT_BUDGET, *, compact=False):
     """Read every passage, then recursively reduce if needed.
 
     Summaries retain original source numbers; they never become fabricated PDF quotes.
@@ -116,8 +131,7 @@ def prepare_full_context(sources, question, client, model, budget=DEFAULT_BUDGET
     """
     if budget < 4096:
         raise ValueError('Reading budget must be at least 4096 bytes')
-    texts = [render_source(source) for source in sources]
-    context = '\n---\n'.join(texts)
+    context = direct_material(sources, compact=compact)
     report = {'mode': 'full_document', 'documents': len({s['id'] for s in sources}),
               'chunks_total': len(sources), 'chunks_read': len(sources),
               'reduction_rounds': 0, 'model_calls': 0, 'verification_passages': 0,
@@ -125,6 +139,8 @@ def prepare_full_context(sources, question, client, model, budget=DEFAULT_BUDGET
     tokens = 0
     if len(context.encode('utf-8')) <= budget:
         return context, tokens, report
+    # Reduction batches must remain independently interpretable across page breaks.
+    texts = [render_source(source) for source in sources]
     by_number = {str(source['citation_number']): source for source in sources}
     while len(context.encode('utf-8')) > budget:
         summaries = []

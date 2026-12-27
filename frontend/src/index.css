@@ -253,6 +253,34 @@ body {
   border-color: #a5b4fc;
 }
 
+/* One compact run, with a separate keyboard and pointer target for each source. */
+.chat-markdown .citation-badge:has(+ .citation-badge),
+.chat-markdown .citation-badge + .citation-badge {
+  min-inline-size: 1.28rem;
+  padding-inline: .32em;
+  border-color: transparent;
+  background: #e4eaff;
+  color: #3730a3;
+}
+
+.chat-markdown .citation-badge:has(+ .citation-badge) {
+  margin-inline-end: 0;
+  border-end-end-radius: 0;
+  border-start-end-radius: 0;
+}
+
+.chat-markdown .citation-badge + .citation-badge {
+  margin-inline-start: 0;
+  border-end-start-radius: 0;
+  border-start-start-radius: 0;
+  border-inline-start-color: #c9d5fc;
+}
+
+.chat-markdown .citation-badge:is(:hover, :focus-visible) {
+  color: white;
+  background: #3730a3;
+}
+
 .chat-markdown strong,
 .chat-markdown h1,
 .chat-markdown h2,

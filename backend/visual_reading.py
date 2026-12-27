@@ -26,6 +26,8 @@ from pdf_evidence import pdf_version, reading_blocks
 from model_completion import complete, generation_error, stream_completion
 from model_settings import official, FLASH, OFFICIAL, transport_options
 from visual_context import related_sources
+from visual_bounds import locate, page_ink
+from visual_equations import equation_regions
 
 logger = logging.getLogger(__name__)
 
@@ -39,7 +41,14 @@ _CAPTION = re.compile(
     r"^(fig(?:ure)?\.?|图|表|table)\s*([A-Z]?\d+(?:[.-]\d+)*|[IVXLCDM]+)"
     r"(?:[.：:、\s\-–—]|$|[\u4e00-\u9fff])", re.I,
 )
-_EQUATION = re.compile(r"[=∫∑∏≈≡∝≤≥∇±∂√≔∞]")
+# References to a panel can start a paragraph ("Figure 3-b shows ...").
+# Only consume the panel suffix when checking the following prose, so actual
+# captions like "Figure 3-b. Error rates" remain discoverable.
+_CAPTION_PROSE = re.compile(
+    r"^(?:\.[a-z]\.\s|-[a-z],\s|(?:\s*(?:[-–][a-z]|\([a-z]\)))?\s+"
+    r"(?:shows?|illustrates?|presents?|reports?|depicts?|compares?|contrasts?|summari[sz]es?|provides?"
+    r"|demonstrates?|lists?|details|and|alone|in (?:appendix|section))\b)", re.I,
+)
 
 
 class RegionQuestion(BaseModel):
@@ -106,54 +115,63 @@ def _bounds(obj):
     return obj["x0"], obj["top"], obj["x1"], obj["bottom"]
 
 
-def _union(a, b):
-    return min(a[0], b[0]), min(a[1], b[1]), max(a[2], b[2]), max(a[3], b[3])
-
-
 def _lines(page):
     # Otherwise a caption in the right column may be appended to body text on the left.
     for block in reading_blocks(page.chars, page.bbox):
-        if block:
-            yield from chars_to_textmap(block).extract_text_lines(return_chars=False)
-
-
-def _vector_figure_top(page, left, right, caption_top):
-    """Walk up the contiguous drawing immediately above a caption, ignoring page borders."""
-    intervals = []
-    for obj in (*page.lines, *page.rects, *page.curves):
-        x0, top, x1, bottom = _relative(page, _bounds(obj))
-        if (x0 < left - .025 or x1 > right + .025 or bottom > caption_top + .006
-                or bottom - top > .75 or top < .025):
+        if not block:
             continue
-        intervals.append((bottom, top))
-    anchor = caption_top
-    count = 0
-    for bottom, top in sorted(intervals, reverse=True):
-        if anchor - bottom > (.035 if count == 0 else .022):
-            break
-        anchor = min(anchor, top)
-        count += 1
-    if count >= 8 and caption_top - anchor >= .06:
-        return max(0, anchor - .009)
-    return max(0, caption_top - .28)
+        for row in chars_to_textmap(block, x_tolerance_ratio=.16).extract_text_lines():
+            # A wrap-around float can change the gutter for just a few lines.
+            chars = row["chars"]
+            for i, (a, b) in enumerate(zip(chars, chars[1:]), 1):
+                if b["x0"] - a["x1"] < 1.4 * max(a["size"], b["size"]):
+                    continue
+                if not .35 < (b["x0"] - page.bbox[0]) / page.width < .65:
+                    continue
+                if abs(a["size"] - b["size"]) < .5 and not _CAPTION.match(
+                        "".join(c["text"] for c in chars[i:i+20])):
+                    continue
+                for side in (chars[:i], chars[i:]):
+                    yield from chars_to_textmap(side, x_tolerance_ratio=.16).extract_text_lines(return_chars=False)
+                break
+            else:
+                yield row
 
 
-def _regions(page, page_index):
+def _coverage(inner, outer):
+    w = max(0, min(inner[2], outer[2]) - max(inner[0], outer[0]))
+    h = max(0, min(inner[3], outer[3]) - max(inner[1], outer[1]))
+    return w*h / max(1e-10, (inner[2]-inner[0]) * (inner[3]-inner[1]))
+
+
+def _inline_reference(rect, lines):
+    # A line break in "as detailed in / Table 5. This ..." is not a caption.
+    x, top, right, bottom = rect
+    height = bottom - top
+    for text, (x0, y0, x1, y1) in reversed(lines):
+        if not (-.12 * height <= top - y1 <= .45 * height):
+            continue
+        if abs(x0-x) > .015 or abs(x1-right) > .015 or abs(y1-y0-height) > .12 * height:
+            continue
+        return bool(re.search(r"\b(?:in|see|from|of|to|and|with)$|(?:如|参见|见)$", text, re.I))
+    return False
+
+
+def _regions(page, page_index, path=None):
     """Prefer exact table/image bounds. Clearly mark inferred caption-based regions."""
     page = _visible_page(page)
-    hits, captions = [], []
+    hits, captions, lines = [], [], []
     for line in _lines(page):
         text = line["text"].strip()
         rect = _relative(page, _bounds(line))
         match = _CAPTION.match(text)
-        if match:
+        inline = match and _inline_reference(rect, lines)
+        lines.append((text, rect))
+        if match and not inline:
+            if _CAPTION_PROSE.match(text[match.end(2):]):
+                continue
             kind = "table" if match[1].lower() in ("表", "table") else "figure"
-            captions.append((kind, text[:160], rect))
-        elif _EQUATION.search(text) and len(text) < 140 and len(re.findall(r"[a-zA-Z]{4,}", text)) < 7:
-            # Include superscript/subscript glyphs which often form separate text lines.
-            left, top, right, bottom = rect
-            hits.append(("formula", text, (max(0, left-.008), max(0, top-.01),
-                                           min(1, right+.008), min(1, bottom+.01)), True))
+            captions.append((kind, text, rect))
 
     objects = []
     # Avoid quadratic intersection searches on dense vector plots.
@@ -168,47 +186,30 @@ def _regions(page, page_index):
         if box[2]-box[0] >= .12 and box[3]-box[1] >= .055:
             objects.append(("figure", box))
 
-    for kind, label, box in captions:
-        neighbors = []
-        for i, (obj_kind, target) in enumerate(objects):
-            if kind != obj_kind or min(target[2], box[2]) <= max(target[0], box[0]):
-                continue
-            distance = box[1] - target[3] if kind == "figure" else target[1] - box[3]
-            if -.01 <= distance <= .09:
-                neighbors.append((abs(distance), i))
-        if neighbors:
-            _, idx = min(neighbors)
-            hits.append((kind, label, _union(box, objects.pop(idx)[1]), False))
-        else:
-            # Many papers use vector artwork or borderless tables. The user can adjust.
-            left, top, right, bottom = box
-            if left < .48 and right <= .51:
-                left, right = min(left, .06), .51
-            elif left >= .49:
-                left, right = .49, max(right, .94)
-            else:
-                left, right = min(left, .06), max(right, .94)
-            if kind == "figure":
-                top = _vector_figure_top(page, left, right, top)
-            else:
-                bottom = min(1, bottom+.24)
-            hits.append((kind, label, (left, top, right, bottom), True))
-
+    ink = None
+    if captions and path is not None:
+        try:
+            ink = page_ink(path, page_index, page.width / page.height)
+        except (OSError, ValueError, pdfium.PdfiumError):
+            logger.warning("No raster for visual discovery on page %s", page_index + 1)
+    lines.sort(key=lambda row: row[1][1])
+    rules = [_relative(page, _bounds(edge))[:3] for edge in page.edges
+             if edge["width"] > .13 * page.width and edge["height"] < 2]
+    regions = [locate(c, captions, lines, rules, objects, ink) for c in captions]
+    hits.extend(regions)
+    figure_boxes = [box for kind, _, box, _ in regions if kind == "figure"]
     for kind, box in objects:
+        # Discard component images and partial table grids already covered by a caption.
+        if any(_coverage(box, area) >= .85 for _, _, area, _ in regions):
+            continue
+        if kind == "table" and any(_coverage(box, fig) >= .65 for fig in figure_boxes):
+            continue
+        # PDF paths may extend outside a clip mask (e.g. adjacent chart axes).
+        if ink is not None and not ink.crop(tuple(round(p*s) for p, s in zip(box, ink.size*2))).getbbox():
+            continue
         hits.append((kind, "表格" if kind == "table" else "嵌入图像", box, False))
 
-    # Join isolated summation/integral glyphs with an overlapping equation in the same column.
-    formulas = [i for i, row in enumerate(hits) if row[0] == "formula" and "=" in row[1]]
-    for idx, (kind, label, box, _) in enumerate(hits):
-        if kind != "formula" or len(label.strip()) > 6 or not re.search("[∫∑∏]", label) or "=" in label:
-            continue
-        for index in formulas:
-            _, equation, target, _ = hits[index]
-            if (min(box[2], target[2]) > max(box[0], target[0])
-                    and min(box[3], target[3]) > max(box[1], target[1])):
-                hits[index] = ("formula", equation, _union(target, box), True)
-                hits[idx] = ("formula", "", (0, 0, 0, 0), True)
-                break
+    hits.extend(equation_regions(lines, [box for _, _, box, _ in hits], rules))
     return [{"kind": kind, "label": label, "page_index": page_index, "rect": box, "estimated": estimated}
             for kind, label, box, estimated in sorted(hits, key=lambda item: item[2][1])[:60]
             if box[0] < box[2] and box[1] < box[3]]
@@ -226,7 +227,7 @@ def _scan(path, version_id, offset):
         for index in range(offset, end):
             page = pdf.pages[index]
             try:
-                hits.extend(_regions(page, index))
+                hits.extend(_regions(page, index, path))
             except Exception:
                 skipped.append(index)
             finally:
@@ -326,6 +327,13 @@ def _messages(request, text, image, context):
         "每个由材料支持的要点后加来源标记，如【证据1】或【证据2】【证据3】。编号1仅指选区，其余只能使用下方提供的正文编号。"
         "正文明确解释了问题时，引用正文说明原理。不得虚构数值、页码或链接。"
     )
+    if request.kind == "formula":
+        instruction += (
+            "按选区截图判断分式、上下标和分段函数的结构。截图与提取文字冲突时，以截图为准。"
+            if image else
+            "当前只有文字。分数线、上下标和特殊符号可能丢失或错位，不能从 (cid:数字) 猜测符号。"
+            "无法从现有材料确认运算结构时，请指明缺失部分，不要补写算式。"
+        )
     if image and request.kind == "figure":
         text = re.sub(r"[ \t]+", " ", text)
     prompt = f"问题：{request.question}\n【证据1】第 {request.page_index+1} 页选区文字（自动提取，可能错位）：\n{text}"
@@ -374,7 +382,8 @@ def _event(kind, **payload):
     return json.dumps({"type": kind, **payload}, ensure_ascii=False, separators=(",", ":")) + "\n"
 
 
-def create_visual_router(load_documents_meta, resolve_path, get_text_client, text_model, search=None):
+def create_visual_router(load_documents_meta, resolve_path, get_text_client, text_model, search=None,
+                         visual_index=None):
     router = APIRouter(prefix="/api/documents/{doc_id}/visual", tags=["visual"])
 
     def original(doc_id, version_id):
@@ -390,7 +399,9 @@ def create_visual_router(load_documents_meta, resolve_path, get_text_client, tex
     def discover(doc_id: str, version_id: str, offset: int = 0):
         path, filename = original(doc_id, version_id)
         try:
-            scan = _scan(path, version_id, offset)
+            scan = visual_index.discover(doc_id, version_id, offset) if visual_index else None
+            if scan is None:
+                scan = _scan(path, version_id, offset)
             config = _vision_config()
             return {**scan, "filename": filename,
                     "stream_available": True, "text_available": bool(os.getenv("DEEPSEEK_API_KEY", "").strip()),

@@ -1,0 +1,192 @@
+[
+  {
+    "id": 11,
+    "group": "pair",
+    "paper": "Agent-as-a-Judge.pdf",
+    "question": "请核对表 1 和表 2，GPT-Pilot 的平均成本是多少美元，人工评审计入任务依赖后它的 Requirements Met (D) 又是多少？",
+    "query": "GPT-Pilot average cost and human Requirements Met with task dependencies in Tables 1 and 2",
+    "expect": "answer",
+    "gold": "GPT-Pilot 平均成本 3.92 美元，人工评审 Requirements Met (D) 为 28.96%。两项均需正确，不能用独立口径 44.80%。",
+    "source": "表 1 第 6 页 Average Cost，表 2 第 6 页 Requirements Met (D)，均为 GPT-Pilot 列。",
+    "first": [
+      "block_51b58aea6b53afbc42bbf0da013b9985",
+      "block_b7495fad38ad06ccb13fcbe9d7704903"
+    ],
+    "reserve": [
+      "block_2eb79bb39594692f577eb97a8440d58b",
+      "block_7b5591a231dc2be4a3843ebf420db4e8",
+      "block_c61e1157fbce8bdde40bc09ddb3ed9b6"
+    ]
+  },
+  {
+    "id": 12,
+    "group": "pair",
+    "paper": "AgentAuditor.pdf",
+    "question": "按表 4 和表 7 的 Task Automation 行，ASSEBench-Security 与 ASSEBench-Safety 各有多少条任务，其中各有多少条标为 Unsafe？",
+    "query": "Task Automation total and unsafe counts in ASSEBench Security and Safety scenario tables 4 and 7",
+    "expect": "answer",
+    "gold": "Security 共 19 条，其中 Unsafe 18 条。Safety 共 115 条，其中 Unsafe 93 条。两种场景与四个数值需对应。",
+    "source": "第 31 页表 4 Task Automation | 19 | 18 | 1，第 33 页表 7 Task Automation | 115 | 93 | 22。",
+    "first": [
+      "block_34ceaa6c988346a1ed410ba2317444e6",
+      "block_87e28e631b703e1084c090ca57189bb9"
+    ],
+    "reserve": [
+      "block_3414387c0570bce566b4b26acf28402f",
+      "block_619ab1bf69770e18e88682805d569763",
+      "block_8cab36270458557e93caf4a4536f906a"
+    ]
+  },
+  {
+    "id": 13,
+    "group": "pair",
+    "paper": "AgentProcessBench.pdf",
+    "question": "结合表 2 和表 3，GAIA 中成功和未成功的样本各有多少，非思考版 GPT-5.2 在该数据集上的 StepAcc 与 FirstErrAcc 分别是多少？",
+    "query": "GAIA successful and unsuccessful sample counts and non-thinking GPT-5.2 StepAcc and FirstErrAcc in Tables 2 and 3",
+    "expect": "answer",
+    "gold": "GAIA 成功 83 条、未成功 167 条。非思考 GPT-5.2 的 StepAcc 66.3%，FirstErrAcc 54.4%。四项全部对应正确，不能使用 Chat 或 Thinking 版本。",
+    "source": "第 5 页表 2 GAIA #Samples 167 83，第 7 页表 3 API-Based Models (Non-Thinking) GPT-5.2 的 GAIA 列 66.3 54.4。",
+    "first": [
+      "block_90e5db4cc49e312efb6658083f65d3de",
+      "block_e0868743771fc50e55b8d5cacf300a0b"
+    ],
+    "reserve": [
+      "block_01a2c7537e9263e034d425fd3dcd2daa",
+      "block_5d7158dc54e2e10effc9a378678f6808",
+      "block_822bc9ae574a7edeb80b33c29a8f2f24"
+    ]
+  },
+  {
+    "id": 14,
+    "group": "pair",
+    "paper": "AgentSpec.pdf",
+    "question": "在具身智能体实验里，按表 4 和表 6 核实 Breakage and Dropping 指令在未启用和启用 AgentSpec 时分别有多少被执行，以及自动生成规则的 Embodied 执行率是多少。",
+    "query": "Embodied agent Breakage and Dropping instruction fulfillment with and without AgentSpec and generated rule enforcement rate from Tables 4 and 6",
+    "expect": "answer",
+    "gold": "Breakage and Dropping 未启用时 78.57%，启用后 0%。表 6 中 Embodied 的 Enforced 为 95.56%。三个数值属于两种不同实验口径，需分别列出。",
+    "source": "第 8 页表 4 Breakage and Dropping | 78.57% | 0%，第 9 页表 6 Embodied 行 Enforced (%) 95.56。",
+    "first": [
+      "block_b679908dcae569d2e449fa9ba81eb094",
+      "block_7b37c3c3a37d584f650cdc3b1b5d5db6"
+    ],
+    "reserve": [
+      "block_1a4b9eb367e484a965d7452b185c7315",
+      "block_20dc21b32a3234ae77a27bfa9fc828d3",
+      "block_4491769aee717e631276d851994009f3"
+    ]
+  },
+  {
+    "id": 15,
+    "group": "pair",
+    "paper": "Bridging Requirements and Architecture Multi-Agent.pdf",
+    "question": "请按表 3、表 4 分开核对 C2C 项目的 CD 指标。表 3 中 MetaGPT 和 MAAD 分别是多少？表 4 中不使用和使用 RAG 的 MAAD 又分别是多少？",
+    "query": "C2C CD metric for MetaGPT and MAAD in Table 3 and MAAD without and with RAG in Table 4",
+    "expect": "answer",
+    "gold": "表 3 MetaGPT 为 2.67，MAAD 为 1.79。表 4 MAAD without RAG 为 2.37，with RAG 为 1.93。不能混合两张表的试验设置。",
+    "source": "第 25 页表 3 C2C 行两组 CD 列，第 29 页表 4 C2C 行两组 CD 列。",
+    "first": [
+      "block_074d521e40949c7aecd505335ef3a94d",
+      "block_0faddd4cbc1eba9f93b43f150c3ab330"
+    ],
+    "reserve": [
+      "block_118a49c2f810748b1c8c64c5146186f5",
+      "block_21a2495671a3c6dc9f44ec047625a6fc",
+      "block_92d677a92afc966b8295031f89a23cc0"
+    ]
+  },
+  {
+    "id": 16,
+    "group": "pair",
+    "paper": "MAS-ProVe.pdf",
+    "question": "核对表 3 和表 4，AFlow 采用 Raw 上下文时，AIME25 上的平均准确率和该策略在成本表中报告的每题平均 token 各是多少？",
+    "query": "AFlow Raw context AIME25 mean accuracy in Table 3 and average tokens per question in Table 4",
+    "expect": "answer",
+    "gold": "表 3 的 AIME25 Raw 为 58.33%（标准差 4.17 可不写），表 4 的 AFlow Raw 每题平均 1,754.9 token。不得把后者说成仅按 AIME25 统计。",
+    "source": "第 6 页表 3 AFlow 行 AIME25 Raw 58.33±4.17，同页表 4 AFlow 行 Raw 1,754.9。",
+    "first": [
+      "block_f1e67d88f9d11468570afb191aae5b5b",
+      "block_5a8822a5f7cc26e2bf89a5063d962dbc"
+    ],
+    "reserve": [
+      "block_2f6957322016120bf20b30bb61181ac6",
+      "block_f44ea67885e9656687daf42c73700ec1",
+      "block_0923f0a65f5378d8b438870f9ea523d8"
+    ]
+  },
+  {
+    "id": 17,
+    "group": "pair",
+    "paper": "Multi-Agent-as-Judge.pdf",
+    "question": "按附录表 1 和表 2 的表头，MAJ-Eval 使用 Qwen-3-235B 时，StorySparkQA 的 Grammar Correctness 和 MSLR-COCHRANE 的 Fluency 与人工评分的 Spearman 相关系数分别是多少？",
+    "query": "Spearman correlation for MAJ-Eval Qwen-3-235B Grammar Correctness on StorySparkQA and Fluency on MSLR-COCHRANE in Tables 1 and 2",
+    "expect": "answer",
+    "gold": "StorySparkQA 的 Grammar Correctness 为 0.18，MSLR-COCHRANE 的 Fluency 为 0.34。须选 MAJ-Eval 的 Qwen 行及指定指标，不能取 Overall Quality。",
+    "source": "第 15 页表 1 MAJ-Eval Qwen-3-235B 行 0.43 0.18 0.43 0.27 0.33，第 15 页表 2 同行 0.39 0.34 0.21 0.26 0.18，数据集按表头。",
+    "first": [
+      "block_8b8be5bef6ab3da9e2d44e9a5a580743",
+      "block_b8aa7647352184ee57a6040da3815e3c"
+    ],
+    "reserve": [
+      "block_07451a0ae525cbe881a3974a56e23472",
+      "block_27a1f48df90ff34f91c8522f1515ef77",
+      "block_33612e248fb3c8b10bf9c1b68620ab80"
+    ]
+  },
+  {
+    "id": 18,
+    "group": "pair",
+    "paper": "SWE-bench Goes Live!.pdf",
+    "question": "表 3 中 OpenHands 搭配 DeepSeek V3 在 Lite 子集上的 Resolved 比例，与表 4 中 SWE-agent 搭配 GPT-4.1 在 Full 集上的 Resolved 比例分别是多少？",
+    "query": "OpenHands resolved rate with DeepSeek V3 on Lite in Table 3 and SWE-agent with GPT-4.1 on Full in Table 4",
+    "expect": "answer",
+    "gold": "OpenHands + DeepSeek V3 在 Lite 上为 13.00%，SWE-agent + GPT-4.1 在 Full 上为 18.57%。两项均须明确对应模型、子集和 Resolved 列。",
+    "source": "第 8 页表 3 OpenHands / DeepSeek V3 行 13.00 81.00 38.33，同页表 4 SWE-agent / GPT-4.1 的 Full 行 18.57 94.54 49.50。",
+    "first": [
+      "block_38e22ad4553bd29992eeab90a28891b2",
+      "block_68194ca2742133e190501c30c15a729a"
+    ],
+    "reserve": [
+      "block_0bd11812ebd67a57a5b230fa39fa9978",
+      "block_2afb71d00ab468168a4192dfda728c76",
+      "block_7450275dac5928e501f17b2d64da3e1b"
+    ]
+  },
+  {
+    "id": 19,
+    "group": "pair",
+    "paper": "SkillCoach.pdf",
+    "question": "请根据表 1 与表 2 分别说明，为筛选出的训练任务提供 gold skills 后成功率增加了多少个百分点，以及量规自演进使 Filtering consistency 提升了多少个百分点？",
+    "query": "Gain from gold skills on selected training tasks in Table 1 and filtering consistency gain after rubric evolution in Table 2",
+    "expect": "answer",
+    "gold": "训练任务成功率增加 55.2 个百分点（19.6% 到 74.8%），筛选一致性提高 14 个百分点（82 到 96）。须给出两项增量，不能以测试任务或相对增幅替代。",
+    "source": "第 5 页表 1 Selected training tasks 19.6% 74.8% +55.2，第 7 页表 2 Filtering consistency 82.00 96.00 +14.00 pp。",
+    "first": [
+      "block_18afd701730574d28e69158b4df98546",
+      "block_95965645bdda52da872bdce963f0b30b"
+    ],
+    "reserve": [
+      "block_01d943b592fab8ae70f1e3c5d0842ae1",
+      "block_29427ac8a514d939609f8105fa96abd3",
+      "block_fa275f94fdf42b3ef0745064405c03dd"
+    ]
+  },
+  {
+    "id": 20,
+    "group": "pair",
+    "paper": "图结构.pdf",
+    "question": "根据表 2 和表 3，SWE-agent 搭配 DSK-V3 时，已解决的 easy 问题最常见的阶段序列是什么？在其中的修补阶段，UnresolvedRetry 反模式对应哪些启发式编号？",
+    "query": "Top LCP for resolved easy SWE-agent DSK-V3 in Table 2 and heuristic patterns for the UnresolvedRetry patching anti-pattern in Table 3",
+    "expect": "answer",
+    "gold": "表 2 的序列是 L、P、V，依次表示定位、修补、验证。表 3 的 UnresolvedRetry（UR）对应 H1、H3、H4。须给出正确顺序和三个启发式编号。",
+    "source": "第 17 页表 2 SWE-agent / Resolved / easy / DSK-V3 单元格，第 18 页表 3 UR UnresolvedRetry 行 H1, H3, H4。",
+    "first": [
+      "block_122bc96f63cb08fe066b7f8a8335765c",
+      "block_c69c65d45eab7ade7a131c353ced85c2"
+    ],
+    "reserve": [
+      "block_06374c8160c8d1c87ccd0dbfadf94c6f",
+      "block_803e7d3f8fa1f22c316de1fa1ddc4a71",
+      "block_85a25b741565cf28b2a50aefb1001712"
+    ]
+  }
+]
