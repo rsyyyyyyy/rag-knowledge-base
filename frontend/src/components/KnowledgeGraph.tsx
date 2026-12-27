@@ -2,18 +2,21 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { Button, Input, Modal, Select, message } from 'antd';
 import { API_BASE_URL, type Source } from '../services/api';
 import GraphCanvas from './GraphCanvas';
+import PaperRelations from './PaperRelations';
 import GraphDetails from './GraphDetails';
+import TimelineGroups from './TimelineGroups';
+import { buildTimeline, type TimelineKind } from './researchTimeline';
 import type { Props } from './ResearchDiscovery';
 import { ResearchModelSettings } from './ResearchModelSettings';
 import { useResearchModels } from './useResearchModels';
-import { answerLines, matches, prepare, relationNames, samePair, sliceGraph, types,
+import { answerLines, matches, prepare, relationNames, sliceGraph, types,
   type Answer, type Kind, type Network, type View } from './graphModel';
 import './knowledge-graph.css';
 
-const defaults: Kind[] = ['paper','topic','dataset'];
+const defaults: Kind[] = ['paper','topic','problem'];
 const views: [View, string][] = [['network','知识网络'],['papers','论文关系'],['timeline','研究时间线']];
 const allTypes = Object.keys(types) as Kind[];
-const presets = ['有哪些共同的研究方向？','这些论文用了哪些方法？','这些论文用了哪些评价指标？','这些研究有哪些局限？'];
+const presets = ['每篇论文分别研究什么问题？','有哪些共同的研究方向？','这些论文用了哪些方法？','这些论文用了哪些评价指标？','这些研究有哪些局限？'];
 const noHighlights: string[] = [];
 
 async function graphRequest<T>(action: 'ask' | 'refine', params: object, signal: AbortSignal): Promise<T> {
@@ -48,12 +51,16 @@ function AnswerText({ answer, preview }: {answer: Answer; preview: (s: Source) =
 export default function KnowledgeGraph({ result, tools, refresh }: {result: Network; tools: Props; refresh: () => void}) {
   const model = useMemo(() => prepare(result), [result]);
   const [view, setView] = useState<View>('network');
+  const explore = view === 'papers';
+  const [timelineKind, setTimelineKind] = useState<TimelineKind>('topic');
+  const [groupId, setGroupId] = useState('');
   const [selected, setSelected] = useState('');
   const [focus, setFocus] = useState('');
   const [kinds, setKinds] = useState<Kind[]>(defaults);
   const [year, setYear] = useState('');
   const [relation, setRelation] = useState('');
   const [mentions, setMentions] = useState(false);
+  const [showAllAuthors, setShowAllAuthors] = useState(false);
   const [selectedOnly, setSelectedOnly] = useState(false);
   const [full, setFull] = useState(false);
   const [filters, setFilters] = useState(true);
@@ -68,16 +75,21 @@ export default function KnowledgeGraph({ result, tools, refresh }: {result: Netw
   const selectedIds = selectedOnly && tools.selectedIds.length ? tools.selectedIds : null;
   const highlights = useMemo(() => panel === 'ask' && answer ? [...answer.node_ids, ...answer.link_ids] : noHighlights, [panel, answer]);
   const graph = useMemo(() => sliceGraph(model, { view, year, selectedIds, relation, kinds,
-    focus, highlight: highlights, showMentions: mentions }), [model, view, year, selectedIds, relation, kinds, focus, highlights, mentions]);
-  const shownPapers = result.papers.filter(p => graph.allowed.has(p.id));
+    focus, highlight: highlights, showMentions: mentions, showAllAuthors }),
+    [model, view, year, selectedIds, relation, kinds, focus, highlights, mentions, showAllAuthors]);
+  const visibleMentions = new Set(graph.links.filter(e => e.kind === 'mentions').map(e => e.id));
+  const timeline = useMemo(() => view === 'timeline' ? buildTimeline(model, graph.allowed, timelineKind) : null,
+    [model, graph.allowed, timelineKind, view]);
+  const filteringGroup = !!timeline && !!groupId;
+  const group = timeline?.groups.find(g => g.id === groupId);
+  // A year or selection filter may exclude an entire group. Never widen that query to the whole library.
+  const scope = filteringGroup ? new Set(group?.papers.map(p => p.id)) : graph.allowed;
   const selectedNode = model.index.get(selected);
   const activeEdge = model.linkIndex.get(selected);
-  const canvasSelected = activeEdge && view === 'papers' && !graph.valid
-    ? graph.links.find(link => samePair(link, activeEdge))?.id ?? selected : selected;
   const isPair = activeEdge && model.papers.has(activeEdge.target);
   const scoped = isPair ? [activeEdge.source, activeEdge.target] :
-    selectedNode?.kind === 'paper' ? [selected] : shownPapers.map(p => p.id);
-  const targets = tools.selectedIds.length ? tools.selectedIds : scoped;
+    selectedNode?.kind === 'paper' ? [selected] : [...scope];
+  const targets = filteringGroup ? scoped : tools.selectedIds.length ? tools.selectedIds : scoped;
   const years = Array.from(new Set(result.papers.map(p => String(p.year ?? 'unknown')))).sort();
   const supported = !!result.entities && !!result.links;
 
@@ -107,14 +119,17 @@ export default function KnowledgeGraph({ result, tools, refresh }: {result: Netw
     setSelected(''); setFocus(''); setHistory([]); setPanel('details'); setRelation('');
   }
   function reset() {
-    resetScope(); setYear(''); setSelectedOnly(false); setKinds(defaults); setMentions(false);
+    resetScope(); setYear(''); setSelectedOnly(false); setKinds(defaults); setMentions(false); setGroupId('');
+    setShowAllAuthors(false);
+  }
+  function chooseGroup(id: string) {
+    resetScope(); setGroupId(id);
   }
   function locate(id: string) {
     const node = model.index.get(id);
-    if (!node) return;
+    if (!node || !model.coreIds.has(id)) return;
     if (node.kind !== 'paper' || view === 'timeline') setView('network');
     if (node.kind !== 'paper' && !kinds.includes(node.kind)) setKinds([...kinds, node.kind]);
-    if (node.kind !== 'paper' && model.adjacent.get(id)?.some(e => e.kind === 'mentions')) setMentions(true);
     setYear(''); setSelectedOnly(false); setRelation(''); setFocus(id); inspect(id);
   }
   function leave() { setFull(false); }
@@ -125,7 +140,7 @@ export default function KnowledgeGraph({ result, tools, refresh }: {result: Netw
     onOpen: id => { leave(); tools.onOpen(id); },
   };
   async function run(action: 'ask' | 'refine', ai: boolean, text = question) {
-    if (request.current) return;
+    if (request.current || (action === 'ask' && !scope.size)) return;
     const controller = new AbortController();
     request.current = controller;
     const timeout = window.setTimeout(() => controller.abort(), 115000);
@@ -140,11 +155,11 @@ export default function KnowledgeGraph({ result, tools, refresh }: {result: Netw
         message.success('已保存 ' + outcome.notes + ' 条论文要点、' + outcome.edges + ' 条论文关系。点击论文查看。');
         refresh();
       } else {
-        const outcome = await graphRequest<Answer>('ask', { question: text.trim(), ai, document_ids: isPair ? scoped : [...graph.allowed],
+        const outcome = await graphRequest<Answer>('ask', { question: text.trim(), ai, document_ids: isPair ? scoped : [...scope],
           focus_id: isPair ? null : selectedNode?.id ?? (focus || null) }, controller.signal);
         if (controller.signal.aborted) return;
         setAnswer(outcome);
-        if (outcome.node_ids.length) setView('network');
+        if (outcome.node_ids.length && !timeline) setView('network');
       }
     } catch (e) {
       if (request.current === controller) setError(controller.signal.aborted ? '等待超时，请检查模型连接。' :
@@ -170,32 +185,58 @@ export default function KnowledgeGraph({ result, tools, refresh }: {result: Netw
     <div className="kg-top">
       <div className="kg-segment">{views.map(([id, title]) =>
         <button key={id} aria-pressed={view === id} onClick={() => { resetScope(); setView(id); }}>{title}</button>)}</div>
-      <Select className="kg-search" aria-label="搜索节点" showSearch value={null} placeholder="搜索论文、数据集、方法…"
+      {explore ? null : timeline ? <Select className="kg-search" aria-label="选择时间线分组" value={groupId}
+        showSearch={{ optionFilterProp: 'label' }}
+        options={[
+          { value: '', label: timelineKind === 'topic' ? '全部研究方向' : '全部数据集与基准' },
+          ...(filteringGroup && !group ? [{ value: groupId, label: (model.index.get(groupId)?.label ?? '所选分组') + ' · 0 篇' }] : []),
+          ...timeline.groups.map(g => ({ value: g.id, label: g.label + ' · ' + g.papers.length + ' 篇' })),
+        ]} onChange={chooseGroup} /> :
+      <Select className="kg-search" aria-label="搜索节点" showSearch value={null} placeholder="搜索论文、研究问题、数据集、方法…"
         filterOption={(value, option) => !!option && matches(model, model.index.get(option.value)!, value)}
-        options={model.nodes.map(n => ({value: n.id, label: types[n.kind][0] + ' · ' + n.label, title: n.description}))}
-        onChange={locate} />
+        options={model.nodes.filter(n => n.kind === 'author' ? graph.authorIds.has(n.id) : model.coreIds.has(n.id)).map(n => ({
+          value: n.id, label: types[n.kind][0] + ' · ' + n.label, title: n.description,
+        }))}
+        onChange={locate} />}
       <div className="kg-actions">
-        <Button size="small" onClick={() => setFilters(!filters)}>{filters ? '收起筛选' : '展开筛选'}</Button>
+        {!explore && <Button size="small" onClick={() => setFilters(!filters)}>{filters ? '收起筛选' : '展开筛选'}</Button>}
         <Button size="small" disabled={!!pending} onClick={refresh}>刷新图谱</Button>
         <Button size="small" onClick={() => setFull(!full)}>{full ? '退出全屏' : '全屏'}</Button>
       </div>
     </div>
     {!!error && <p role="alert" className="rs-warning">{error}</p>}
-    <div className={'kg-body' + (filters ? '' : ' kg-nofilters')}>
+    {explore && <PaperRelations model={model} tools={actions} />}
+    {!explore && <><div className={'kg-body' + (filters ? '' : ' kg-nofilters')}>
       {filters && <aside className="kg-filters">
         {view === 'network' && <>
-          <h4>节点类型</h4>
+          <h4 title="数字表示当前年份、文献范围内有明确关系的节点数">节点类型</h4>
           {allTypes.map(kind => <label key={kind}>
             <input type="checkbox" checked={kinds.includes(kind)} disabled={kind === 'paper'}
               onChange={e => { resetScope(); setKinds(e.target.checked ? [...kinds, kind] : kinds.filter(k => k !== kind)); }} />
             <i style={{background:types[kind][1]}} />{types[kind][0]}
-            <span>{model.nodes.filter(n => n.kind === kind).length}</span>
+            <span>{graph.counts[kind]}</span>
           </label>)}
-          <label><input type="checkbox" checked={mentions} onChange={e => { resetScope(); setMentions(e.target.checked); }} />包含仅提及</label>
+          {kinds.includes('author') && <div className="kg-author-filter">
+            <label><input type="checkbox" checked={showAllAuthors}
+              onChange={e => { resetScope(); setShowAllAuthors(e.target.checked); }} />显示全部作者</label>
+            <p className="kg-muted">{showAllAuthors ? '包含全部署名作者。' : '仅列第一作者（含共同一作）及已确认的通讯作者。'}</p>
+          </div>}
+          <label className="kg-mentions">
+            <input type="checkbox" checked={mentions} disabled={!mentions && !graph.mentionCount}
+              onChange={e => {
+                setMentions(e.target.checked);
+                if (!e.target.checked) {
+                  if (activeEdge?.kind === 'mentions') setSelected('');
+                  setHistory(items => items.filter(id => model.linkIndex.get(id)?.kind !== 'mentions'));
+                }
+              }} />
+            包含仅提及<span>{graph.mentionCount}</span>
+          </label>
+          <p className="kg-muted">{graph.valid ? '选择全部关系后可叠加提及。' : '仅在已有节点间加虚线，表示文中提到该概念。'}</p>
         </>}
         {view !== 'timeline' && <label className="kg-filter-title">关系类型
           <select value={graph.valid} onChange={e => { resetScope(); setRelation(e.target.value); }}>
-            <option value="">{view === 'papers' ? '合并主要关系' : '全部关系'}</option>
+            <option value="">全部关系</option>
             {graph.filters.map(kind => <option key={kind} value={kind}>{relationNames[kind] || kind}</option>)}
           </select></label>}
         <label className="kg-filter-title">发表年份
@@ -208,31 +249,28 @@ export default function KnowledgeGraph({ result, tools, refresh }: {result: Netw
         <button className="kg-text" onClick={reset}>重置筛选</button>
       </aside>}
       <div className="kg-middle">
-        <div className="kg-head">
+        {timeline ? <div className="kg-head kg-tl-head">
+          <div className="kg-segment" role="group" aria-label="时间线分组方式">
+            <button aria-pressed={timelineKind === 'topic'} onClick={() => { chooseGroup(''); setTimelineKind('topic'); }}>按研究方向</button>
+            <button aria-pressed={timelineKind === 'dataset'} onClick={() => { chooseGroup(''); setTimelineKind('dataset'); }}>按 Benchmark</button>
+          </div>
+          <span>{filteringGroup ? Number(!!group) : timeline.groups.length} 组 · {scope.size} 篇论文</span>
+        </div> : <div className="kg-head">
           {highlights.length ? <button className="kg-text" onClick={() => setAnswer(undefined)}>问答定位 · 返回全图 ×</button>
             : focus ? <button className="kg-text" onClick={resetScope}>← 退出聚焦 · {model.index.get(focus)?.label}</button>
-            : <strong>{view === 'timeline' ? '按发表年份排列' : graph.nodes.length + ' 个节点 · ' + graph.links.length +
-              (view === 'papers' && !graph.valid ? ' 组连线' : ' 条关系')}</strong>}
-          <span>{view === 'timeline' ? shownPapers.length : graph.nodes.filter(n => n.kind === 'paper').length} / {result.papers.length} 篇论文</span>
-        </div>
-        {view === 'timeline' ? <div className="kg-timeline">
-          <p className="kg-muted">时间先后仅供梳理，技术继承需要原文依据。</p>
-          {shownPapers.sort((a,b) => (a.year ?? Infinity) - (b.year ?? Infinity)).map(p => <article key={p.id}>
-            <strong>{p.year ?? '年份未知'}</strong>
-            <div><button className="kg-text" onClick={() => inspect(p.id)}>{p.title}</button>
-              <p>{p.authors.slice(0,3).join('、')}</p>
-              <div className="kg-actions">
-                {model.links.filter(e => e.source === p.id && (e.kind === 'studies' || e.kind === 'uses')).slice(0,6)
-                  .map(e => <button key={e.id} className="rs-tag" onClick={() => locate(e.target)}>{model.index.get(e.target)?.label}</button>)}
-                <button className="kg-text" onClick={() => locate(p.id)}>查看关系 ↗</button>
-              </div>
-            </div>
-          </article>)}
-        </div> : graph.nodes.length ? <div className="kg-canvas">
+            : <strong>{graph.nodes.length + ' 个节点 · ' + graph.links.length + ' 条关系'}</strong>}
+          <span>{graph.nodes.filter(n => n.kind === 'paper').length} / {result.papers.length} 篇论文</span>
+        </div>}
+        {timeline ? (scope.size ? <TimelineGroups key={timelineKind + groupId + year} kind={timelineKind}
+          groups={group ? [group] : timeline.groups} ungrouped={group ? [] : timeline.ungrouped}
+          single={filteringGroup} choose={chooseGroup} selected={selected} inspect={inspect} locate={locate} tools={actions} />
+          : <div className="kg-empty">当前筛选范围内没有论文。<button className="kg-text" onClick={reset}>重置筛选</button></div>)
+          : graph.nodes.length ? <div className="kg-canvas">
           <GraphCanvas key={view + focus + (highlights.length ? 'answer' : '')} nodes={graph.nodes} links={graph.links}
-            selectedId={canvasSelected} highlightIds={highlights} onSelect={inspect} onFocus={locate} />
+            selectedId={selected} highlightIds={highlights} onSelect={inspect} onFocus={locate} />
         </div> : <div className="kg-empty">该范围暂无匹配关系。<button className="kg-text" onClick={reset}>显示全部</button></div>}
-        {view === 'papers' && !graph.valid && <p className="kg-muted">点连线查看这两篇论文的多种关系。相似度线索可在「关系类型」中单独查看。</p>}
+        {view === 'network' && graph.nodes.some(n => n.kind === 'method') &&
+          <p className="kg-muted">每篇论文的技术方法列在右侧。点方法看关联论文，点连线核对原文，点「对比基线」展开。</p>}
         {graph.limited && view !== 'timeline' && <p className="kg-muted">图中最多显示 65 个节点和 110 条关系，请搜索节点聚焦，或按年份缩小范围。</p>}
       </div>
       <aside className="kg-inspector">
@@ -240,17 +278,18 @@ export default function KnowledgeGraph({ result, tools, refresh }: {result: Netw
           <button aria-pressed={panel === 'details'} onClick={() => setPanel('details')}>关系详情</button>
           <button aria-pressed={panel === 'ask'} onClick={() => setPanel('ask')}>图谱问答</button>
         </div>
-        {panel === 'details' ? <div className="kg-detail" key={selected}>
+        {!scope.size ? <p className="kg-muted">请调整分组或筛选条件。</p> : panel === 'details' ? <div className="kg-detail" key={selected}>
           {selected && <div className="kg-actions">
             {history.length > 0 && <button className="kg-text" onClick={() => { clearAnswer(); setSelected(history.at(-1) || ''); setHistory(history.slice(0,-1)); }}>← 返回</button>}
             <button className="kg-text" onClick={() => inspect('')}>研究概览</button>
           </div>}
-          <GraphDetails tools={actions} model={model} data={result} id={selected} scope={graph.allowed}
+          <GraphDetails tools={actions} model={model} data={result} id={selected} scope={scope} timeline={!!timeline}
+            showAllAuthors={showAllAuthors} visibleMentions={visibleMentions}
             inspect={inspect} focus={locate} ask={q => void run('ask', false, q)} />
         </div> : <div className="kg-detail">
           <div className="kg-kind">{selectedNode ? '聚焦 · ' + selectedNode.label :
             isPair ? '查询范围 · 当前两篇论文' :
-            focus ? '聚焦 · ' + model.index.get(focus)?.label : '查询范围 · ' + graph.allowed.size + ' 篇'}
+            focus ? '聚焦 · ' + model.index.get(focus)?.label : '查询范围 · ' + scope.size + ' 篇'}
             {(selected || focus) && <button className="kg-text" onClick={() => { setSelected(''); setFocus(''); clearAnswer(); }}>清除聚焦</button>}
           </div>
           <Input.TextArea aria-label="图谱问题" placeholder="例如，哪些论文使用了相同的数据集？" autoSize={{minRows: 3,maxRows: 7}}
@@ -276,11 +315,11 @@ export default function KnowledgeGraph({ result, tools, refresh }: {result: Netw
         {!tools.selectedIds.length && <span className="kg-muted">在研究概览中勾选论文，或点击论文加入对比</span>}
       </div>
       <div className="kg-actions">
-        <Button disabled={!!pending} loading={pending === 'refine'} onClick={refine}>AI 提炼{targets.length <= 6 && targets.length ? ' ' + targets.length + ' 篇' : ''}</Button>
+        <Button disabled={!!pending || !targets.length} loading={pending === 'refine'} onClick={refine}>AI 提炼{targets.length <= 6 && targets.length ? ' ' + targets.length + ' 篇' : ''}</Button>
         <Button disabled={!tools.selectedIds.length} onClick={() => tools.onAnalyze('gaps', tools.selectedIds)}>创新点分析</Button>
         <Button disabled={!tools.selectedIds.length} onClick={() => tools.onAnalyze('review', tools.selectedIds)}>文献综述</Button>
         <Button type="primary" disabled={tools.selectedIds.length < 2} onClick={() => tools.onAnalyze('compare', tools.selectedIds)}>论文对比</Button>
       </div>
-    </div>
+    </div></>}
   </section>;
 }

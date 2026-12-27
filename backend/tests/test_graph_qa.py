@@ -73,6 +73,70 @@ class GraphQaTests(TestCase):
         self.assertFalse(self.ask("用了什么方法", focus_id="removed")["node_ids"])
         self.assertEqual(self.ask("AML 对比了哪个基线？")["link_ids"], ["AMLbert"])
 
+    def test_incoming_and_outgoing_queries_do_not_mix_sources(self):
+        self.data["edges"].append({"id": "second", "from": "CDPR", "to": "XYZ", "kind": "citation",
+                                   "proof": {"id": "CDPR", "excerpt": "XYZ", "page_index": 5}})
+        for question in ("CDPR 的后续引用有哪些？", "CDPR 的被引论文", "哪些文章引用了 CDPR？",
+                         "Which papers cite CDPR?"):
+            self.assertEqual(self.ask(question)["link_ids"], ["citation"])
+        self.assertEqual(self.ask("CDPR 参考文献有哪些？")["link_ids"], ["second"])
+        for q in ("CDPR 参考了哪些论文？", "CDPR 参考过谁？", "Which works did CDPR reference?"):
+            self.assertEqual(self.ask(q, ai=True)["link_ids"], ["second"])
+        for q in ("谁参考了 CDPR？", "哪些论文参考过 CDPR？", "CDPR 被哪些文献引用？"):
+            self.assertEqual(self.ask(q)["link_ids"], ["citation"])
+        self.assertFalse(self.ask("谁引用了 UnknownNet？")["sources"])
+        self.factory.assert_not_called()
+
+    def test_common_references_and_witnesses_require_two_edges(self):
+        self.assertFalse(self.ask("CDPR 和 AML 的共同参考文献")["link_ids"])
+        for source in ("CDPR", "AML"):
+            self.data["edges"].append({"id": source + "-XYZ", "from": source, "to": "XYZ",
+                                       "kind": "citation", "proof": {"id": source, "excerpt": "XYZ"}})
+        self.assertEqual(set(self.ask("CDPR 和 AML 共同参考了哪些论文？")["link_ids"]),
+                         {"CDPR-XYZ", "AML-XYZ"})
+        self.assertEqual(set(self.ask("XYZ 与 CDPR 有哪些共同被引？")["link_ids"]),
+                         {"citation", "AML-XYZ"})
+
+    def test_method_with_same_name_as_paper_does_not_hide_other_methods(self):
+        self.data["entities"].append(dict(id="method", label="CDPR", kind="method"))
+        self.data["links"].append(dict(id="self", source="CDPR", target="method", kind="uses",
+                                       label="本文提出", proof={"id": "CDPR", "excerpt": "our method"}))
+        self.assertEqual(set(self.ask("CDPR 的技术方法有哪些？")["link_ids"]), {"CDPRbert", "self"})
+
+    def test_author_queries_match_roles_on_the_requested_paper(self):
+        for doc, name, label, roles in [
+            ("CDPR", "Lin", "第一作者", ["first"]),
+            ("CDPR", "Yu", "共同第一作者", ["co_first"]),
+            ("CDPR", "Chen", "通讯作者", ["corresponding"]),
+            ("CDPR", "Zhou", "署名作者", []),
+            ("AML", "Chen", "署名作者", []),
+        ]:
+            if not any(e["id"] == name for e in self.data["entities"]):
+                self.data["entities"].append(dict(id=name, label=name, kind="author"))
+            self.data["links"].append(dict(id=doc+name, source=doc, target=name, label=label,
+                                           kind="authored", author_roles=roles))
+        result = self.ask("CDPR 的通讯作者是谁？")
+        self.assertEqual(result["link_ids"], ["CDPRChen"])
+        self.assertIn("CDPR · 通讯作者 · Chen （元数据匹配）", result["answer"])
+        self.assertEqual(self.ask("AML 的通讯作者是谁？")["link_ids"], [])
+        for question in ("第一作者是谁？", "一作是谁？"):
+            self.assertEqual(self.ask(question, focus_id="CDPR")["link_ids"], ["CDPRLin", "CDPRYu"])
+        self.assertEqual(self.ask("CDPR 的共同第一作者是谁？")["link_ids"], ["CDPRYu"])
+        self.assertEqual(self.ask("CDPR 的作者有哪些？")["link_ids"],
+                         ["CDPRLin", "CDPRYu", "CDPRChen", "CDPRZhou"])
+        self.assertEqual(self.ask("CDPR 和 AML 的共同作者")["link_ids"], ["CDPRChen", "AMLChen"])
+
+    def test_dual_author_role_keeps_one_link_and_its_source(self):
+        self.data["entities"].append(dict(id="lin", label="Lin", kind="author"))
+        self.data["links"].append(dict(id="byline", source="CDPR", target="lin", kind="authored",
+                                       label="第一作者、通讯作者", author_roles=["first", "corresponding"],
+                                       proof=dict(id="CDPR", excerpt="Corresponding author: Lin", page_index=0)))
+        result = self.ask("CDPR 的一作和通讯作者分别是谁？")
+        self.assertEqual(result["link_ids"], ["byline"])
+        self.assertIn("第一作者、通讯作者 · Lin [1]", result["answer"])
+        self.assertEqual(result["sources"][0]["page_index"], 0)
+        self.factory.assert_not_called()
+
     def test_pair_question_only_selects_shared_roles_and_verified_direct_edges(self):
         result = self.ask("CDPR 和 AML 有什么关系？")
         self.assertEqual(set(result["link_ids"]), {"citation", "CDPRv2", "AMLv2", "CDPRtopic", "AMLtopic"})
@@ -109,6 +173,16 @@ class GraphQaTests(TestCase):
         self.assertEqual(note["link_ids"], [])
         self.assertEqual(note["sources"][0]["page_index"], 9)
         self.assertEqual(self.ask("哪些论文使用了 Imaginary 数据集？")["link_ids"], [])
+
+    def test_question_uses_edge_text_and_highlights_exactly_once(self):
+        edge = self.data["links"][-1]
+        edge.update(question="缺少输入模态时，如何识别说话人的意图？", question_origin="insight")
+        self.data["insights"] = {"CDPR": [dict(kind="problem", text=edge["question"], proof=edge["proof"])]}
+        result = self.ask("每篇论文分别研究什么问题？")
+        self.assertEqual(result["answer"].count(edge["question"]), 1)
+        self.assertEqual(result["link_ids"], ["CDPRproblem"])
+        self.assertEqual(set(result["node_ids"]), {"CDPR", "problem"})
+        self.assertEqual(len(result["sources"]), 1)
 
     def test_ai_only_returns_cited_known_sources(self):
         self.complete.return_value = json.dumps({"claims": [

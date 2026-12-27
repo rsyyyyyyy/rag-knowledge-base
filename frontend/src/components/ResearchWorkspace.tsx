@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { lazy, Suspense, useEffect, useRef, useState } from 'react';
 import { Button, Input, Modal, Select, Spin, message } from 'antd';
 import { Icon } from '@iconify/react';
 import { getDocuments, getSourcePdfVersion, type Document, type Source } from '../services/api';
@@ -8,8 +8,12 @@ import { EvidenceLink, EvidenceList, ExportButtons, ResearchText, type Preview }
 import ResearchDiscovery from './ResearchDiscovery';
 import ResearchNotes from './ResearchNotes';
 import { ResearchModelSettings } from './ResearchModelSettings';
+import { activeCitations } from '../citationLinks';
+import { statusLabel } from '../services/provenance';
 import { useResearchModels } from './useResearchModels';
 import './research.css';
+
+const AcademicStudio = lazy(() => import('./AcademicStudio'));
 
 const tabs = [
   ['compare', '论文对比', 'solar:chart-square-linear'],
@@ -17,6 +21,7 @@ const tabs = [
   ['gaps', '创新点分析', 'solar:lightbulb-bolt-linear'],
   ['graph', '知识图谱', 'solar:share-circle-linear'],
   ['recommendations', '论文推荐', 'solar:compass-linear'],
+  ['writing', '学术写作', 'solar:pen-new-square-linear'],
   ['notes', '科研笔记', 'solar:notebook-linear'],
 ] as const;
 type Tab = typeof tabs[number][0];
@@ -81,6 +86,8 @@ function Comparison({ report, onPreview }: { report: Report; onPreview: Preview 
 export default function ResearchWorkspace({ active, scope, onOpen, onEdit, onLibrary, onSearchOnline,
   notesRefresh, libraryRefresh }: Props) {
   const [tab, setTab] = useState<Tab>('compare');
+  const [writingOpened, setWritingOpened] = useState(false);
+  const [writingNote, setWritingNote] = useState<Note>();
   const [docs, setDocs] = useState<Document[]>([]);
   const [selected, setSelected] = useState<string[]>([]);
   const [topic, setTopic] = useState('');
@@ -98,6 +105,9 @@ export default function ResearchWorkspace({ active, scope, onOpen, onEdit, onLib
   const pane = useRef<HTMLDivElement>(null);
   const mode = tab === 'compare' || tab === 'review' || tab === 'gaps' ? tab : null;
   const report = mode ? reports[mode] : undefined;
+  const citations = report && activeCitations(report.body, report.sources);
+  const cited = citations?.sources ?? [];
+  const edited = !!report && report.body !== report.markdown;
   const models = useResearchModels(active);
   const available = docs.filter(d => d.metadata.searchable);
   const minPapers = tab === 'compare' ? 2 : 1;
@@ -141,6 +151,7 @@ export default function ResearchWorkspace({ active, scope, onOpen, onEdit, onLib
     return () => { stopped = true; window.clearTimeout(timer); };
   }, [active, reload, libraryRefresh]);
   function changeTab(next: Tab) {
+    if (next === 'writing') setWritingOpened(true);
     setTab(next);
     setReference(null);
     pane.current?.scrollTo({ top: 0 });
@@ -150,7 +161,7 @@ export default function ResearchWorkspace({ active, scope, onOpen, onEdit, onLib
     else if (selected.length >= 6) message.info('已选满 6 篇，请先移除一篇。');
     else setSelected([...selected, id]);
   }
-  function preview(source: Source, group = report?.sources) {
+  function preview(source: Source, group = cited) {
     const versionId = getSourcePdfVersion(source);
     const related = versionId && group && source.id !== 'attachment'
       ? group.filter(item => item.id === source.id && getSourcePdfVersion(item) === versionId)
@@ -212,7 +223,7 @@ export default function ResearchWorkspace({ active, scope, onOpen, onEdit, onLib
           <h2 className="text-xl font-semibold tracking-tight">科研工作台</h2>
           <div className="flex flex-wrap items-center gap-3 text-xs text-slate-500 dark:text-slate-400">
             <button className="rs-text-button" onClick={onLibrary}>返回知识库</button>
-            {mode ? <span>可检索 {available.length} 篇</span> :
+            {mode || tab === 'writing' ? <span>可检索 {available.length} 篇</span> :
               <button className="rs-text-button" onClick={() => changeTab('compare')}>去对比 · 已选 {selected.length} 篇 →</button>}
           </div>
         </div>
@@ -227,7 +238,7 @@ export default function ResearchWorkspace({ active, scope, onOpen, onEdit, onLib
           <Spin size="small" /> 正在检索原文并生成{kindNames[running]}，可切换工具继续阅读。
           <Button size="small" onClick={() => request.current?.abort()}>停止等待</Button>
         </div>}
-        {error && <p role="alert" className="my-3 text-sm text-red-600">{error}</p>}
+        {mode && error && <p role="alert" className="my-3 text-sm text-red-600">{error}</p>}
         {mode && <>
           <section aria-label="分析设置" className="rs-surface">
             <p className="mb-4 text-sm text-slate-600 dark:text-slate-300">{guidance[mode]}</p>
@@ -278,14 +289,16 @@ export default function ResearchWorkspace({ active, scope, onOpen, onEdit, onLib
                   onClick={() => edit({ editing: !report.editing })}>{report.editing ? '预览' : '编辑'}</Button>}
                 <Button size="small" type="primary" disabled={!report.body.trim()} onClick={() => onEdit({
                   title: report.title, kind: mode, body: report.body, sources: report.sources,
+                  generation: report.generation, warnings: report.warnings, edited,
                 })}>存入笔记</Button>
-                <ExportButtons {...report} />
+                <ExportButtons {...report} sources={cited} edited={edited} />
               </div>
             </div>
             {report.query !== key && <p className="rs-warning">设置已更改，下面仍是上一次生成的结果。</p>}
             <p className="mb-2 text-xs text-slate-500 dark:text-slate-400">
-              已引用 {new Set(report.sources.map(source => source.id)).size} / {report.papers.length} 篇论文，共 {report.sources.length} 处原文。点击编号查看原文，文末可展开论文信息和引用片段。
+              已引用 {new Set(cited.map(source => source.id)).size} / {report.papers.length} 篇论文，共 {cited.length} 处原文。{statusLabel({generation: report.generation, edited}, cited.length > 0)}。
             </p>
+            {citations?.error && <p role="alert" className="rs-warning">{citations.error}</p>}
             {report.warnings.map((warning, i) => <p key={i} className="rs-warning">{warning}</p>)}
             {report.compatible_retry && report.query === key && <div className="mb-3 flex flex-wrap items-center gap-2">
               <Button size="small" disabled={!!running} onClick={() => start(mode, 'compatible')}>精简材料重新生成</Button>
@@ -296,13 +309,13 @@ export default function ResearchWorkspace({ active, scope, onOpen, onEdit, onLib
                 <Input.TextArea aria-label="编辑分析结果" value={report.body} autoSize={{ minRows: 12, maxRows: 30 }}
                   maxLength={100000} onChange={e => edit({ body: e.target.value })} />
                 <p className="mt-2 text-xs text-slate-500">保留原有引用编号，修改后请核对原文。存入笔记后可长期保留。</p>
-              </> : <ResearchText body={report.body} sources={report.sources} onPreview={preview} />}
+              </> : <ResearchText body={report.body} sources={cited} onPreview={preview} />}
             {report.papers.map(paper => <EvidenceList key={paper.id} paper={paper}
-              sources={report.sources.filter(source => source.id === paper.id)} onPreview={preview} />)}
+              sources={cited.filter(source => source.id === paper.id)} onPreview={preview} />)}
           </section>}
         </>}
         {(tab === 'graph' || tab === 'recommendations') && active &&
-          <ResearchDiscovery key={libraryRefresh} mode={tab} selectedIds={selected} onSelect={toggle}
+          <ResearchDiscovery libraryRefresh={libraryRefresh} library={available} mode={tab} selectedIds={selected} onSelect={toggle}
             onAnalyze={(next, ids, subject) => {
               setSelected(ids);
               if (subject !== undefined) setTopic(subject.slice(0, 300));
@@ -314,7 +327,15 @@ export default function ResearchWorkspace({ active, scope, onOpen, onEdit, onLib
               if (doc) onOpen(doc);
               else { message.info('文献列表正在更新，请稍后再试。'); setReload(r => r + 1); }
             }} />}
-        {tab === 'notes' && active && <ResearchNotes onEdit={onEdit} onPreview={preview} refresh={notesRefresh} />}
+        {writingOpened && <div hidden={tab !== 'writing'}>
+          <Suspense fallback={<Spin />}>
+            <AcademicStudio docs={docs} selected={selected} onSelect={setSelected} topic={topic} onTopic={setTopic}
+              models={models} onEdit={onEdit} onPreview={preview} active={active && tab === 'writing'}
+              note={writingNote} onClosePreview={() => setReference(null)} />
+          </Suspense>
+        </div>}
+        {tab === 'notes' && active && <ResearchNotes onEdit={onEdit} onPreview={preview} refresh={notesRefresh}
+          onWrite={note => { setWritingNote({ ...note }); changeTab('writing'); }} />}
       </div>
     </div>
     {active && reference && <ReferencePanel file={reference} onClose={() => setReference(null)} />}

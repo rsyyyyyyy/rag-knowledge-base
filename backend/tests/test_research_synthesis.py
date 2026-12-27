@@ -202,7 +202,7 @@ class ResearchSynthesisTest(TestCase):
         self.assertNotIn("private-error", str(result))
         self.assertIn("60.82%", result["markdown"])
         self.completion.side_effect = self._complete
-        self.items = lambda refs: [dict(text="F1 提升 2.91 个百分点。", idea="复核差异", experiment="比较基线",
+        self.items = lambda refs: [dict(text="F1 提升 2.91 点。", idea="复核差异", experiment="比较基线",
                                        evidence=[refs["b"]])]
         result = self.generate("gaps", topic="MIntRec2.0 性能提升", compatible=True).json()
         self.assertEqual(set(self.completion.call_args.kwargs), {"model", "messages"})
@@ -300,7 +300,9 @@ class ResearchSynthesisTest(TestCase):
         spans = _local_spans(hits, "实验结果", "Set2.0 性能提升")
         self.assertEqual([s["page_index"] for s in spans], [5, 6])
         reading = describe(" ".join(s["excerpt"] for s in spans), "实验结果", "Set2.0")
-        self.assertIn("提升 2.91 个百分点", reading)
+        self.assertIn("提升 2.28 个百分点", reading)
+        self.assertIn("提升 2.91 点", reading)
+        self.assertNotIn("2.91 个百分点", reading)
         self.assertNotIn("44889", reading)
 
     def test_invalid_generation_never_surfaces_unverified_claims(self):

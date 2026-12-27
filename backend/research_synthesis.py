@@ -3,7 +3,7 @@ import io
 import json
 import logging
 import re
-import unicodedata
+from claim_checks import compact as _compact, has_term as _has_term, supported, version_conflict, wrong_version
 from functools import lru_cache
 from typing import Annotated, Literal
 from urllib.parse import quote
@@ -16,6 +16,8 @@ from pydantic import BaseModel, Field, StringConstraints, field_validator
 
 from evidence_grounding import explicit_numbers, normalized, quote_span
 from knowledge_search import KnowledgeScope
+from experiment_evidence import supplement as table_supplement
+from research_references import CITATION, Provenance, cited_sources
 from local_translation import chinese, describe, readable, translate
 from llm import all_specs, client_for
 from search_text import terms
@@ -58,22 +60,21 @@ def _expanded(label):
     return f"{label} {extra}".strip()
 
 
-def _compact(text):
-    # PDF text often lacks spaces, including between a dataset name and its qualifier.
-    text = unicodedata.normalize("NFKC", text).casefold()
-    return re.sub(r"(?<=[a-z])-\s*\n(?=[a-z])|[\s\u00ad]", "", text)
-
-
 def _anchors(topic):
     topic = re.sub(r"(?<=[a-zA-Z])\s+(?=\d+\.\d+)", "", topic)
     return {t for t in terms(topic) if t.isascii() and len(t) >= 3 and re.search("[a-z]", t)
             and t not in {"the", "using", "results", "dataset", "performance", "improvement"}}
 
 
-def _has_term(text, term):
-    if term[-1].isdigit():
-        return bool(re.search(re.escape(term) + r"(?!\d|\.\d)", text))
-    return term in text
+def _ambiguous(text, anchors):
+    """Do not label numbers from two versions in one passage as a single result."""
+    return any(wrong_version(text, term) for term in anchors)
+
+
+def _topic_evidence(text, topic):
+    anchors = _anchors(topic)
+    return not anchors or (any(_has_term(_compact(text), term) for term in anchors)
+                           and not _ambiguous(text, anchors) and not version_conflict(text, topic))
 
 
 @lru_cache(maxsize=128)
@@ -82,7 +83,7 @@ def _signals(label):
 
 
 RESULTS = re.compile(r"实验结果|性能|效果|评价指标|提升|准确率|performance|accuracy|results?", re.I)
-GAIN = re.compile(r"outperform|surpass|improv|gain|percentagepoint|pointson|提升|提高|优于|超过")
+GAIN = re.compile(r"outperform|surpass|improv|(?<!a)gain(?!st)|percentagepoint|pointson|提升|提高|优于|超过")
 LIMITATION = re.compile(r"limitations?|limitedto|limitedby|future(?:work|research|investigation)|shortcoming|"
                         r"remains?an?openquestion|remains?achallenge|doesnotfully|局限|不足|未来工作|有待")
 CONTRIBUTION = re.compile(r"we(?:propose|present|introduce|develop|design)|ourcontributions?|本文(?:提出|设计)|我们提出")
@@ -341,7 +342,18 @@ def _ground(item, available, sentences, doc_id):
     original = " ".join(s["excerpt"] for s in sources)
     if not numbers(text) <= numbers(original):
         raise ValueError("unsupported number")
+    if not supported(text, [s["excerpt"] for s in sources]):
+        raise ValueError("measurement, direction or unit mismatch")
     return text, sources
+
+
+def _checked_item(item, available, sentences, doc_id, topic):
+    text, spans = _ground(item, available, sentences, doc_id)
+    originals = [s["excerpt"] for s in spans]
+    if re.search(r"\d+(?:\.\d+|[%％])", text) and _anchors(topic):
+        if not _topic_evidence(" ".join(originals), topic) or version_conflict(text, topic):
+            raise ValueError("experimental scope mismatch")
+    return text, spans
 
 
 def _plain(value):
@@ -353,7 +365,7 @@ def _links(numbers):
     return " ".join(f"[{n}](#evidence-{n})" for n in numbers)
 
 
-def _local_quote(hits, label, topic="", *, require_topic=False):
+def _local_quote(hits, label, topic="", *, require_topic=False, continuation=False):
     """Choose a contiguous, verifiable excerpt. Never splice two columns or pages."""
     anchors = _anchors(topic)
     options = []
@@ -363,7 +375,7 @@ def _local_quote(hits, label, topic="", *, require_topic=False):
         if NON_BODY.match(heading) or NON_BODY.match(raw.strip()):
             continue
         body = _compact(raw)
-        if require_topic and anchors and not any(_has_term(body, term) for term in anchors):
+        if require_topic and anchors and not continuation and not any(_has_term(body, term) for term in anchors):
             continue
         # Do not split decimal scores or version numbers. PDF sentences may have no space after a stop.
         sentences = _sentences(raw)
@@ -371,6 +383,10 @@ def _local_quote(hits, label, topic="", *, require_topic=False):
             piece = sentence.strip()
             text = _compact(piece)
             named = any(_has_term(text, term) for term in anchors)
+            if anchors and require_topic and not named and not continuation:
+                continue
+            if anchors and (version_conflict(piece, topic) or _ambiguous(piece, anchors)):
+                continue
             gain = RESULTS.search(label) and GAIN.search(text)
             if RESULTS.search(label) and not gain and (re.match(r"^(table|figure|图|表)\d", text)
                                                        or not re.search(r"[a-z]{4}|[\u3400-\u9fff]", piece)):
@@ -390,7 +406,9 @@ def _local_quote(hits, label, topic="", *, require_topic=False):
                 start = raw.find(sentence)
                 following = sentences[index+1]
                 end = raw.find(following, start + len(sentence))
-                if end >= 0 and not raw[start + len(sentence):end].strip():
+                if (end >= 0 and not raw[start + len(sentence):end].strip()
+                        and not _ambiguous(following, anchors) and not version_conflict(following, topic)
+                        and not re.match(r"^(?:on|for|using|in)\s+[A-Z][\w.-]+", following, re.I)):
                     piece = raw[start:end + len(following)]
                 text = _compact(piece)
             if len(re.findall(r"\d+\.\d+", text)) > 12:
@@ -417,6 +435,8 @@ def _local_quote(hits, label, topic="", *, require_topic=False):
             options.append((score, source, piece))
     for _, source, piece in sorted(options, key=lambda option: -option[0]):
         excerpt = _window(piece, topic + " " + _expanded(label), 420)
+        if require_topic and not continuation and not _topic_evidence(excerpt, topic):
+            continue
         span = quote_span(source, excerpt)
         if span:
             return span
@@ -424,16 +444,16 @@ def _local_quote(hits, label, topic="", *, require_topic=False):
 
 
 def _local_spans(hits, label, topic):
-    specific = RESULTS.search(label) and RESULTS.search(topic) and _anchors(topic)
+    specific = (RESULTS.search(label) or "数据" in label) and _anchors(topic)
     span = _local_quote(hits, label, topic, require_topic=bool(specific))
     if not span:
         return []
     # Explicit performance questions can span a page break with a table between
     # the direction of a change and the actual values. Keep both locations.
     if RESULTS.search(label) and _anchors(topic):
-        results = [_local_quote([s], label, topic, require_topic=True) for s in hits]
+        results = [_local_quote([s], label, topic, require_topic=True, continuation=True) for s in hits]
         for start in results:
-            if not start or start.get("page_index") is None:
+            if not start or start.get("page_index") is None or not _topic_evidence(start["excerpt"], topic):
                 continue
             if not re.search(r"(?:outperforms?|surpasses?)(?:the)?$", _compact(start["excerpt"])):
                 continue
@@ -505,6 +525,23 @@ def synthesize(request, search, client_factory, model):
             citations.append(numbers[span["span_id"]])
         return list(dict.fromkeys(citations))
 
+    observations = []
+
+    def reading_for(spans, label):
+        text = describe(" ".join(s["excerpt"] for s in spans), label, request.topic)
+        if RESULTS.search(label):
+            row = table_supplement(search, _anchors(request.topic), spans)
+            if row:
+                dataset, method, data, proof = row
+                spans.extend(proof)
+                text += f" 表格原值（{dataset} · {method}）" + "、".join(
+                    f"{metric} {value}" for metric, value in data.items()) + "。"
+                observations.append({"dataset": dataset, "method": method, "metrics": data,
+                                     "document_id": spans[0]["id"], "version_id": spans[0]["document_version_id"],
+                                     "page_index": spans[0]["page_index"], "citations": cite(spans),
+                                     "unit": "as_printed", "split": None, "baseline": None})
+        return text
+
     rejected, section = 0, ""
     attempted_cells = set()
     for item in items:
@@ -522,12 +559,14 @@ def synthesize(request, search, client_factory, model):
                 attempted_cells.add((doc_id, label))
                 if (doc_id, label) in cells:
                     continue
-                text, spans = _ground(item, available, sentences, doc_id)
+                text, spans = _checked_item(item, available, sentences, doc_id, request.topic)
                 cells[doc_id, label] = (text, cite(spans))
             else:
-                text, spans = _ground(item, available, sentences, None)
+                text, spans = _checked_item(item, available, sentences, None, request.topic)
                 if request.mode == "review":
                     heading = _chinese_field(item, "section", 60)
+                    if not supported(heading, [s["excerpt"] for s in spans], topic=request.topic):
+                        raise ValueError("unsupported heading")
                     if section != heading:
                         paragraphs.append(f"## {_plain(heading)}")
                         section = heading
@@ -553,11 +592,11 @@ def synthesize(request, search, client_factory, model):
         for label in request.dimensions:
             row, values = [], []
             for doc_id in request.document_ids:
-                text, refs = cells.get((doc_id, label), ("未找到已核实的依据", []))
+                text, refs = cells.get((doc_id, label), ("未找到与该主题和版本匹配的依据", []))
                 if extractive or (doc_id, label) not in attempted_cells:
                     spans = _local_spans(candidates[doc_id, label], label, request.topic)
                     if spans:
-                        reading = describe(" ".join(s["excerpt"] for s in spans), label, request.topic)
+                        reading = reading_for(spans, label)
                         text, refs = ("" if extractive else "本地导读 · ") + reading, cite(spans)
                         supplemented = True
                 row.append({"document_id": doc_id, "text": text, "citations": refs})
@@ -581,7 +620,7 @@ def synthesize(request, search, client_factory, model):
                     continue
                 pages = "、".join(str(s["page_index"] + 1) for s in spans if s.get("page_index") is not None)
                 page = f" · 第 {pages} 页" if pages else ""
-                reading = describe(" ".join(s["excerpt"] for s in spans), label, request.topic)
+                reading = reading_for(spans, label)
                 supplement.setdefault(label, []).append((f"**《{title}》**{page}　{_plain(reading)}", spans))
         if supplement:
             supplemented = True
@@ -596,7 +635,7 @@ def synthesize(request, search, client_factory, model):
             elif request.mode == "gaps" and RESULTS.search(request.topic) and any(
                     GAIN.search(_compact(s["excerpt"])) for s in sources):
                 paragraphs.extend(["## 待验证问题（本地建议）",
-                                   "在相同数据划分、输入模态和评价指标下，论文报告的性能提升能否复现？",
+                                   "在相同数据划分、输入模态和评价指标下，论文报告的实验结果能否复现？",
                                    "建议验证方法　先按各自基线复现，再固定训练条件，逐一移除新增模块，分别记录每个指标的变化。"])
             elif request.mode == "gaps":
                 paragraphs.extend(["## 待验证问题（本地建议）",
@@ -617,24 +656,26 @@ def synthesize(request, search, client_factory, model):
         warnings.append("未获得有效引用的文献有 " + "、".join(missing))
     return {"mode": request.mode, "rows": rows, "sources": sources, "compatible_retry": compatible_retry,
             "generation": "local" if extractive else ("hybrid" if supplemented else "model"),
-            "markdown": "\n\n".join(paragraphs), "warnings": warnings}
+            "markdown": "\n\n".join(paragraphs), "warnings": warnings,
+            "verification": "source_linked_review_required", "observations": observations}
 
 
 class ExportSource(BaseModel):
     filename: str = Field(min_length=1, max_length=1024)
+    version_id: str | None = Field(default=None, max_length=256)
+    document_version_id: str | None = Field(default=None, max_length=256)
     excerpt: str = Field(default="", max_length=100000)
     page_index: int | None = Field(default=None, ge=0)
     citation_number: int | None = Field(default=None, ge=1, le=999999)
 
 
-class ExportRequest(BaseModel):
+class ExportRequest(Provenance):
     title: str = Field(min_length=1, max_length=200)
     markdown: str = Field(min_length=1, max_length=100000)
     sources: list[ExportSource] = Field(default_factory=list, max_length=120)
     format: Literal["docx", "md"]
 
 
-CITATION = re.compile(r"(?<!\\)\[(\d{1,6})\]\(#evidence-(\d{1,6})\)")
 DOCX_MIME = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
 
 
@@ -644,9 +685,11 @@ def _word_text(text):
     return re.sub(r"\\([\\\[\]*_<>#|])", r"\1", text)
 
 
-def _word_file(title, content, references):
+def _word_file(title, content, references, notices=()):
     document = Document()
     document.add_heading(title, level=0)
+    for notice in notices:
+        document.add_paragraph(notice)
     table = None
     for line in content.splitlines():
         line = line.strip()
@@ -684,26 +727,26 @@ def export_result(request: ExportRequest):
     if not title or not request.markdown.strip():
         raise HTTPException(422, "请填写标题和正文。")
     references = {}
-    for i, source in enumerate(request.sources, 1):
-        number = source.citation_number or i
-        if number in references:
-            raise HTTPException(422, "原文引用编号重复。")
+    for source in cited_sources(request.markdown, request.sources):
+        number = source.citation_number
         page = "" if source.page_index is None else f"，第 {source.page_index + 1} 页"
+        version = source.version_id or source.document_version_id
         # Exports keep the exact location. Full original text lives with the
         # interactive citations and note snapshots, not in the Chinese report.
-        references[number] = f"{normalized(source.filename)}{page}"
-    if any(a != b or int(a) not in references for a, b in CITATION.findall(request.markdown)):
-        raise HTTPException(422, "正文引用编号无对应原文，请检查编辑后的引用。")
+        references[number] = f"{normalized(source.filename)}{page}" + (f"，版本 {version}" if version else "")
+    origin = request.snapshot(cited=bool(references))
+    notices = [origin.description(), *origin.warnings]
 
     if request.format == "docx":
         mime = DOCX_MIME
         try:
-            output = _word_file(title, request.markdown, references)
+            output = _word_file(title, request.markdown, references, notices)
         except ValueError as error:
             raise HTTPException(422, "正文含有 Word 不支持的控制字符，请删除后再试。") from error
     else:
         mime = "text/markdown"
-        output = f"# {_plain(title)}\n\n{request.markdown.strip()}\n"
+        notice = "\n".join("> " + _plain(text) for text in notices)
+        output = f"# {_plain(title)}\n\n{notice}\n\n{request.markdown.strip()}\n"
         if references:
             output += "\n## 原文出处\n"
             for number, text in references.items():

@@ -104,3 +104,63 @@ class ResearchDiscoveryTest(TestCase):
         self.assertEqual({s["id"] for s in shared[0]["examples"]}, {"a", "b"})
         self.assertTrue(all(s["rects"] and "MIntRec" in s["excerpt"] for s in shared[0]["examples"]))
         self.assertFalse(any(e["kind"] == "citation" for e in result["edges"]))
+
+    def test_seed_filter_tracks_citation_direction_and_correct_page(self):
+        self.add("seed", "A controller", "Design", "References\n10.1000/root", doi="10.1000/model")
+        self.add("root", "Analysis of signals", "Earlier work", doi="10.1000/root")
+        self.add("later", "Extension", "Study", "Setup", "References\n10.1000/model")
+        self.add("unrelated", "Wildlife biology", "Birds")
+        result = self.result(mode="recommendations", seed_id="seed", interests="wildlife")
+        signals = {item["id"]: item["signals"][0] for item in result["recommendations"]}
+        self.assertEqual(set(signals), {"root", "later"})
+        self.assertEqual(signals["root"]["kind"], "foundation")
+        self.assertEqual(signals["root"]["proofs"][0]["id"], "seed")
+        self.assertEqual(signals["root"]["proofs"][0]["page_index"], 1)
+        self.assertEqual(signals["later"]["kind"], "followup")
+        self.assertEqual(signals["later"]["proofs"][0]["id"], "later")
+        self.assertEqual(signals["later"]["proofs"][0]["page_index"], 2)
+        self.assertEqual(self.result(mode="recommendations", seed_id="missing")["recommendations"], [])
+
+    def test_benchmark_both_sides_need_usage_and_same_version(self):
+        self.add("s", "Traffic dynamics", "We train on the MetroFlow 2.0 dataset.")
+        self.add("a", "Road estimation", "We evaluate on the MetroFlow 2.0 dataset.")
+        self.add("b", "Rail mobility", "Previous work mentions the MetroFlow 2.0 dataset.")
+        self.add("c", "Forecasting", "We use the MetroFlow 3.0 dataset.")
+        result = self.result(mode="recommendations", seed_id="s")
+        benchmarks = [(p["id"], x) for p in result["recommendations"] for x in p["signals"]
+                      if x["kind"] == "dataset"]
+        self.assertEqual([k for k, _ in benchmarks], ["a"])
+        self.assertEqual({s["id"] for s in benchmarks[0][1]["proofs"]}, {"a", "s"})
+        self.assertNotIn("sensitive", str(result))
+
+    def test_chinese_interest_uses_local_graph_and_unread_priority(self):
+        self.add("seen", "Old study", "We study image segmentation.", last_accessed_at="2025-01-02")
+        self.add("fresh", "Latest study", "We study image segmentation.")
+        self.add("none", "Speech", "We study speech recognition.")
+        results = self.result(mode="recommendations", interests="图像分割")["recommendations"]
+        self.assertEqual(results[0]["id"], "fresh")
+        self.assertEqual(results[0]["signals"][0]["kind"], "interest")
+        self.assertEqual(results[0]["signals"][0]["proofs"][0]["id"], "fresh")
+        self.assertNotIn("none", [p["id"] for p in results if any(s["kind"] == "interest" for s in p["signals"])])
+
+    def test_duplicate_doi_and_author_only_are_not_recommended(self):
+        self.add("seed", "Graph retrieval", "Text", authors=["Kai Yang"], is_favorite=True)
+        self.add("namesake", "Farming", "Trees", authors=["Kai Yang"])
+        self.add("a", "Transport routes", "Road traffic", doi="10.1234/routes")
+        self.add("b", "Transport routes", "Road traffic", doi="10.1234/routes")
+        results = self.result(mode="recommendations", interests="transport")["recommendations"]
+        self.assertEqual(len(results), 1)
+        self.assertIn(results[0]["id"], ("a", "b"))
+
+    def test_specific_dataset_filter_does_not_relabel_another_shared_release(self):
+        self.add("seed", "Urban forecast", "We evaluate on the MetroFlow 2.0 dataset.")
+        self.add("both", "Flow evaluation", "We use the MetroFlow 2.0 dataset.",
+                 "We evaluate on the MetroFlow 3.0 dataset.")
+        self.add("other", "Sensor processing", "We evaluate on the MetroFlow 2.0 dataset.")
+        data = self.result(mode="recommendations", seed_id="seed", interests="MetroFlow 3.0")
+        for item in data["recommendations"]:
+            self.assertNotIn("dataset", {s["kind"] for s in item["signals"]})
+        data = self.result(mode="recommendations", seed_id="seed", interests="MetroFlow 2.0")
+        hits = {item["id"] for item in data["recommendations"]
+                if {"dataset", "interest"} <= {s["kind"] for s in item["signals"]}}
+        self.assertEqual(hits, {"both", "other"})

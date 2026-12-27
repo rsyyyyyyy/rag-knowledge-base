@@ -1,10 +1,13 @@
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { Button, message } from 'antd';
 import { citationNumberFromHref, remarkCitationLinks } from '../citationLinks';
 import type { Source } from '../services/api';
 import { exportResearch } from '../services/research';
+import type { Provenance } from '../services/provenance';
+import ArchitectureFigure from './ArchitectureFigure';
+import { manuscriptFigures } from './manuscriptFigures';
 
 export type Preview = (source: Source) => void;
 
@@ -17,10 +20,18 @@ export function EvidenceLink({ source, onPreview, showPage }: { source: Source; 
   </button>;
 }
 
-export function ResearchText({ body, sources, onPreview }: {body: string; sources: Source[]; onPreview: Preview}) {
+export function ResearchText({ body, sources, onPreview, onEditFigure }: {body: string; sources: Source[]; onPreview: Preview;
+  onEditFigure?: (figure: ReturnType<typeof manuscriptFigures>[number]) => void }) {
   const byNumber = new Map(sources.flatMap(s => s.citation_number ? [[s.citation_number, s] as const] : []));
+  const figures = useMemo(() => new Map(manuscriptFigures(body).map(f => [f.first, f])), [body]);
   return <div className="chat-markdown rs-reading">
     <ReactMarkdown remarkPlugins={[remarkGfm, [remarkCitationLinks, new Set(byNumber.keys())]]} components={{
+      pre: ({ node, children }) => {
+        const figure = figures.get(node?.position?.start.line ?? -1);
+        return figure ? <><ArchitectureFigure graph={figure.graph} inline />
+          {onEditFigure && <div className="aw-figure-edit"><Button size="small" onClick={()=>onEditFigure(figure)}>编辑此图</Button></div>}
+        </> : <pre>{children}</pre>;
+      },
       a: ({ href, children }) => {
         const n = citationNumberFromHref(href);
         if (n == null) return <a href={href} target="_blank" rel="noreferrer">{children}</a>;
@@ -67,11 +78,11 @@ export function EvidenceList({ sources, onPreview, paper }: {
   </details>;
 }
 
-export function ExportButtons({ title, body, sources }: {title: string; body: string; sources: Source[]}) {
+export function ExportButtons({ title, body, sources, ...status }: {title: string; body: string; sources: Source[]} & Provenance) {
   const [busy, setBusy] = useState('');
   async function download(format: 'docx' | 'md') {
     setBusy(format);
-    try { await exportResearch(title, body, sources, format); }
+    try { await exportResearch(title, body, sources, format, status); }
     catch (err) { message.error(err instanceof Error ? err.message : '导出失败'); }
     finally { setBusy(''); }
   }

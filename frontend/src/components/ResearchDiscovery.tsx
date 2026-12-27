@@ -1,13 +1,17 @@
 import { useEffect, useState } from 'react';
-import { Button, Input } from 'antd';
-import { API_BASE_URL, type Source } from '../services/api';
+import { Button, Input, Select } from 'antd';
+import { API_BASE_URL, type Document, type Source } from '../services/api';
 import { researchError } from '../services/research';
 import KnowledgeGraph from './KnowledgeGraph';
-import type { Network, Paper } from './graphModel';
+import type { Network } from './graphModel';
+import PaperRecommendations from './PaperRecommendations';
+import type { Suggestions } from './recommendationModel';
 import './research-discovery.css';
 
 type Mode = 'graph' | 'recommendations';
 export interface Props {
+  libraryRefresh?: number;
+  library?: Document[];
   onAnalyze: (mode: 'compare' | 'review' | 'gaps', ids: string[], topic?: string) => void;
   mode: Mode;
   onOpen: (id: string) => void;
@@ -17,73 +21,7 @@ export interface Props {
   onSearchOnline: (query: string) => void;
 }
 
-interface Library {
-  papers: Paper[]; available: number;
-}
-
-interface Suggestions extends Library {
-  recommendations: { id: string; reasons: string[] }[];
-  favorites: number; recent: number; profile: string[];
-}
-
 const interestKey = 'nexusmind.discovery.interests.v1';
-
-function Actions({ paper, tools }: { paper: Paper; tools: Props }) {
-  const selected = tools.selectedIds.includes(paper.id);
-  return <div className="mt-3 flex flex-wrap gap-2">
-    <Button size="small" type="primary" onClick={() => tools.onOpen(paper.id)}>阅读原文</Button>
-    <Button size="small" onClick={() => tools.onSelect(paper.id)} aria-pressed={selected}>
-      {selected ? '移出对比' : '加入对比'}
-    </Button>
-  </div>;
-}
-
-function Byline({ paper }: { paper: Paper }) {
-  return <p className="rd-muted mt-1 text-xs leading-5">
-    {[paper.year, paper.authors.slice(0, 3).join('、') + (paper.authors.length > 3 ? ' 等' : ''),
-      paper.favorite ? '已收藏' : paper.read ? '已阅读' : ''].filter(Boolean).join(' · ')}
-  </p>;
-}
-
-function Recommendations({ result, tools, interests }: {
-  result: Suggestions; tools: Props; interests: string;
-}) {
-  const { profile, recommendations, papers } = result;
-  const byId = new Map(papers.map(p => [p.id, p]));
-  const suggested = interests || profile.slice(0, 3).join(' ');
-  return <section aria-label="推荐结果">
-    <div className="rs-surface">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <p className="rd-muted text-sm">参考 {result.recent} 篇近期阅读、{result.favorites} 篇收藏和已保存兴趣，优先推荐未读文献。</p>
-        <Button onClick={() => tools.onSearchOnline(suggested)}>
-          {suggested ? '按兴趣联网找论文 ↗' : '联网找论文 ↗'}
-        </Button>
-      </div>
-      {!!profile.length && <div className="mt-3 flex flex-wrap items-center gap-2">
-        <span className="rd-muted text-xs">从阅读和收藏中提取</span>
-        {profile.map(t => <button key={t} className="rs-tag" title="按此主题联网查找" onClick={() => tools.onSearchOnline(t)}>{t} ↗</button>)}
-      </div>}
-    </div>
-    {!recommendations.length ? <div className="rs-empty mt-4">
-      <h3>{papers.length ? '暂未找到匹配的库内文献' : '还没有可检索的文献'}</h3>
-      <p>试试论文中的关键词，或在知识库中收藏几篇感兴趣的文献。也可以按兴趣联网查找。</p>
-    </div> : <div className="rd-results mt-4">
-      {recommendations.map(({ id, reasons }) => {
-        const paper = byId.get(id)!;
-        return <article className="rs-surface flex flex-col" key={id}>
-          <button onClick={() => tools.onOpen(id)} className="text-left text-sm font-semibold leading-6 hover:underline">
-            {paper.title}
-          </button>
-          <Byline paper={paper} />
-          <ul className="rd-muted mt-3 flex-1 space-y-1 text-xs leading-5">
-            {reasons.map((reason, i) => <li key={i}>{reason}</li>)}
-          </ul>
-          <Actions paper={paper} tools={tools} />
-        </article>;
-      })}
-    </div>}
-  </section>;
-}
 
 export default function ResearchDiscovery(props: Props) {
   const { mode } = props;
@@ -91,11 +29,19 @@ export default function ResearchDiscovery(props: Props) {
     try { return (localStorage.getItem(interestKey) ?? '').slice(0, 320); } catch { return ''; }
   });
   const [draft, setDraft] = useState(interests);
+  const [chosen, setChosen] = useState<string>();
+  const seed = props.library?.find(doc=>doc.id===chosen);
+  function applyInterest(value:string) {
+    const clean=value.trim().slice(0,320);
+    setDraft(clean);
+    setInterests(clean);
+    try { localStorage.setItem(interestKey,clean); } catch { /* Storage can be disabled. */ }
+  }
   const [reload, setReload] = useState(0);
   const [response, setResponse] = useState<{ key: string; data?: Network | Suggestions; error?: string }>();
   const request = JSON.stringify({
     mode, interests: mode === 'recommendations' ? interests : '',
-    document_ids: null,
+    document_ids: null, seed_id: mode === 'recommendations' ? seed?.id : undefined,
   });
   const requestKey = request + ':' + reload;
 
@@ -111,29 +57,41 @@ export default function ResearchDiscovery(props: Props) {
       if (!controller.signal.aborted) setResponse({ key: requestKey, error: error.message || '请求失败' });
     });
     return () => controller.abort();
-  }, [request, requestKey]);
+  }, [request, requestKey, props.libraryRefresh]);
 
   const active = response?.key === requestKey ? response : undefined;
   return <>
-    {mode === 'recommendations' && <form className="mb-4 flex flex-wrap items-center gap-2" onSubmit={e => {
+    {mode === 'recommendations' && <form className="rs-surface rd-search" onSubmit={e => {
       e.preventDefault();
-      try { localStorage.setItem(interestKey, draft.trim()); } catch { /* Storage can be disabled. */ }
-      setInterests(draft.trim());
-      setReload(v => v + 1);
+      applyInterest(draft);
+      setReload(v => v+1);
     }}>
-      <label className="text-sm font-medium" htmlFor="rd-interest">研究兴趣</label>
-      <Input id="rd-interest" style={{ flex: '1 1 260px' }} placeholder="填写论文关键词，如工作记忆、wearable、RAG"
-        maxLength={320} allowClear value={draft} onChange={e => setDraft(e.target.value)} />
+      <div className="rd-field">
+        <label htmlFor="rd-interest">研究兴趣</label>
+        <Input id="rd-interest" placeholder="关键词用逗号分隔，如图像分割、MRI"
+          maxLength={320} allowClear value={draft} onChange={e => setDraft(e.target.value)} />
+      </div>
+      <div className="rd-field">
+        <label htmlFor="rd-seed">起点论文（可选）</label>
+        <Select id="rd-seed" allowClear showSearch={{optionFilterProp:'label'}} placeholder="自动参考最近阅读与收藏"
+          value={seed?.id} onChange={id=>{setChosen(id);applyInterest(draft)}} notFoundContent="暂无可检索论文"
+          options={props.library?.map(d=>({value:d.id,label:d.metadata.filename +
+            (d.metadata.title ? ' · '+String(d.metadata.title) : '')}))}/>
+      </div>
       <Button type="primary" htmlType="submit">更新推荐</Button>
-      <p className="rd-muted basis-full text-xs">兴趣保存在当前浏览器。库内推荐在本地计算，联网查找时可先编辑检索词。</p>
+      <Button htmlType="button" onClick={()=>props.onSearchOnline(draft.trim() ||
+        (seed ? String(seed.metadata.title || seed.metadata.filename.replace(/\.pdf$/i,'')) :
+          (active?.data && 'profile' in active.data ? active.data.profile.slice(0,2).join(' ') : '')))}>联网找论文 ↗</Button>
+      <p className="rd-muted">选择起点论文后，在「追溯参考」查看它引用的文献，在「后续引用」查找引用它的论文。两项均支持联网补全。</p>
     </form>}
     {!active ? <p role="status">正在分析文献关联…</p> : active.error ?
       <p role="alert">读取失败。{active.error} <Button size="small" onClick={() => setReload(r => r + 1)}>重试</Button></p> :
       active.data && <>
         {active.data.available > active.data.papers.length &&
-          <p className="rs-warning">共 {active.data.available} 篇可检索文献，本次分析优先选取收藏和近期访问的 {active.data.papers.length} 篇。</p>}
+          <p className="rs-warning">共 {active.data.available} 篇可检索文献，本次{mode==='recommendations'?'按指定文献、题名与标签匹配、收藏和访问记录选取':'优先选取收藏和近期访问的'} {active.data.papers.length} 篇。</p>}
         {'edges' in active.data ? <KnowledgeGraph tools={props} result={active.data} refresh={() => setReload(v => v + 1)} /> :
-          <Recommendations result={active.data} tools={props} interests={interests} />}
+          <PaperRecommendations result={active.data} tools={props} interests={interests} seedId={seed?.id}
+            onInterest={applyInterest}/>}
       </>}
   </>;
 }

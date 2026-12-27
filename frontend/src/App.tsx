@@ -12,11 +12,14 @@ import { ChatModelPicker } from './components/ChatModelPicker';
 import { useSidebar } from './components/useSidebar';
 import { useChatModels } from './components/useChatModels';
 import { getCitedSources, getSourcePdfVersion } from './services/api';
-import OnlinePaperSearch, { type OnlinePaperAttachment } from './components/OnlinePaperSearch';
+import OnlinePaperSearch from './components/OnlinePaperSearch';
+import { OnlinePaperProvider } from './components/OnlinePaperActions';
+import type { OnlinePaperAttachment } from './components/onlinePaperFlow';
 import ReferenceSources, { ReferencePanel, type ReferenceFile } from './components/ReferenceSources';
 import { chatStream, listChatThreads, createChatThread, getChatThread, renameChatThread, deleteChatThread, parseFileOnly, getDocumentFileUrl, getDocumentView, getDocumentOutline, getDocumentAnnotations, createDocumentAnnotation, updateDocumentAnnotation, deleteDocumentAnnotation, getDocuments, uploadDocument, reindexDocument, replaceDocument, getFolders, createFolder, renameFolder, deleteFolder, batchOperateDocuments, searchDocuments, updateDocumentAccess, toggleDocumentFavorite, enrichDocumentMetadata, updateDocumentMetadata } from './services/api';
 import DocumentSummaryPanel, { type SummaryControls } from './components/DocumentSummaryPanel';
-import IngestionStatus, { isIngestionPending } from './components/IngestionStatus';
+import IngestionStatus from './components/IngestionStatus';
+import { isIngestionPending } from './services/ingestion';
 import SectionReader from './components/SectionReader';
 import PaperProfile from './components/PaperProfile';
 import { LibraryTree, ChapterTree, DirectoryPane } from './components/ReaderSidebar';
@@ -326,6 +329,10 @@ function App() {
 
   // 加载文件夹列表
   useEffect(() => {
+    const selectDefault = async (id: string) => {
+      setSelectedFolder(id);
+      setDocuments(await searchDocuments('', id));
+    };
     const loadFolders = async () => {
       try {
         const folderList = await getFolders();
@@ -341,13 +348,13 @@ function App() {
             const updatedFolderList = await getFolders();
             setFolders(updatedFolderList);
             // 设置默认文件夹为活动目录
-            handleFolderSelect(createResult.folder.id);
+            await selectDefault(createResult.folder.id);
           } catch (error) {
             console.error('Error creating default folder:', error);
           }
         } else {
           // 设置默认文件夹为活动目录
-          handleFolderSelect(defaultFolder.id);
+          await selectDefault(defaultFolder.id);
         }
       } catch (error) {
         console.error('Error loading folders:', error);
@@ -691,13 +698,13 @@ function App() {
   };
 
   // 打开复制文件模态框
-  const handleCopyDocuments = () => {
+  const handleCopyDocuments = useCallback(() => {
     if (selectedDocuments.length === 0) {
       message.warning('请先选择文件');
       return;
     }
     setIsCopyModalOpen(true);
-  };
+  }, [selectedDocuments.length]);
 
   // 执行文件移动
   const handleMoveDocumentsSubmit = async () => {
@@ -717,7 +724,7 @@ function App() {
   // 执行文件复制
   const handleCopyDocumentsSubmit = async () => {
     try {
-      await batchOperateDocuments('copy' as any, selectedDocuments, targetFolderId);
+      await batchOperateDocuments('copy', selectedDocuments, targetFolderId);
       // 重新加载文档列表，保持当前的搜索和筛选状态
       await handleSearch();
       setSelectedDocuments([]);
@@ -985,9 +992,9 @@ function App() {
 
 
   // 切换视图模式
-  const toggleViewMode = () => {
-    setIsGridView(!isGridView);
-  };
+  const toggleViewMode = useCallback(() => {
+    setIsGridView(current => !current);
+  }, []);
 
   // 防止TS严格模式下出现未使用变量/函数的编译错误
   useEffect(() => {
@@ -1194,6 +1201,32 @@ function App() {
     setReferenceFile(null);
     setRagEnabled(true);
     setActiveTab('ask');
+  };
+
+  const refreshAfterOnlineImport = () => {
+    setLibraryRefresh(value => value + 1);
+    void getDocuments().then(setDocuments).catch(() => {});
+  };
+
+  const attachOnlinePaper = (attachment: OnlinePaperAttachment, notice?: string) => {
+    setChatAttachment(attachment);
+    setActiveTab('ask');
+    if (notice) message.info(notice);
+  };
+
+  const startPaperReading = (attachment: OnlinePaperAttachment, notice?: string) => {
+    const start = () => {
+      if (chatInFlightRef.current || historyLoading || isLoading) return;
+      applyChatThread(null);
+      attachOnlinePaper(attachment, notice);
+    };
+    if (inputValue.trim() || chatAttachment || pendingAttachmentFile) {
+      Modal.confirm({
+        title: '新建对话阅读这篇论文？',
+        content: '当前对话中的未发送草稿和附件会被清除。已保存的历史对话不受影响。',
+        okText: '清除草稿并新建', cancelText: '保留草稿', onOk: start,
+      });
+    } else start();
   };
 
   const handleRenameChatThread = async () => {
@@ -1442,7 +1475,7 @@ function App() {
 
   return (
     <div className="flex h-dvh flex-col overflow-hidden bg-gray-50 text-slate-900 transition-colors duration-300 dark:bg-slate-950 dark:text-slate-100">
-      <div className="flex min-h-0 flex-1 overflow-hidden">
+      <div className="flex min-h-0 flex-1 overflow-hidden" data-workspace={activeTab}>
         {sidebar.overlay && (
           <div aria-hidden="true" className="fixed inset-0 z-30 bg-slate-950/25"
             onClick={sidebar.closeOverlay} />
@@ -1587,11 +1620,14 @@ function App() {
           {researchScope && (
             <div className={activeTab === 'research' ? 'flex min-h-0 min-w-0 flex-1' : 'hidden'}>
               <React.Suspense fallback={<p className="p-6" role="status">正在加载科研工作台…</p>}>
-                <ResearchWorkspace active={activeTab === 'research'} scope={researchScope}
-                  onOpen={doc => void openDocumentInViewer(doc)}
-                  onEdit={setNoteDraft} notesRefresh={notesRefresh} libraryRefresh={libraryRefresh}
-                  onLibrary={() => setActiveTab('knowledge')}
-                  onSearchOnline={query => { setOnlineQuery(query); setOnlinePaperSearchOpen(true); }} />
+                <OnlinePaperProvider active={activeTab === 'research'} chatBusy={historyLoading || isLoading}
+                  onAttach={startPaperReading} onImport={refreshAfterOnlineImport}>
+                  <ResearchWorkspace active={activeTab === 'research'} scope={researchScope}
+                    onOpen={doc => void openDocumentInViewer(doc)}
+                    onEdit={setNoteDraft} notesRefresh={notesRefresh} libraryRefresh={libraryRefresh}
+                    onLibrary={() => setActiveTab('knowledge')}
+                    onSearchOnline={query => { setOnlineQuery(query); setOnlinePaperSearchOpen(true); }} />
+                </OnlinePaperProvider>
               </React.Suspense>
             </div>
           )}
@@ -1665,7 +1701,7 @@ function App() {
                               ) : (
                                 <ReactMarkdown remarkPlugins={[remarkGfm, [remarkCitationLinks,
                                   new Set(message.sources?.flatMap(source => source.citation_number === undefined ? [] : [source.citation_number])),
-                                  message.complete === false,
+                                  { draft: message.complete === false },
                                 ]]} components={{
                                   a: ({ href, children }) => {
                                     const target = href?.match(/^#library\/([\w-]+)\/([\w-]+)\/(\d+|profile)$/);
@@ -1716,7 +1752,7 @@ function App() {
                         {message.role === 'assistant' && message.complete && message.sources && presentAnswer(message.content) && (
                           <button type="button" className="flex items-center gap-1 text-xs text-brand-600 hover:underline dark:text-brand-300"
                             onClick={() => setNoteDraft({ title: messages[index - 1]?.content.split('\n')[0] || '问答摘录',
-                              body: presentAnswer(message.content), kind: 'answer', sources: message.sources ?? [] })}>
+                              body: message.content, kind: 'answer', sources: message.sources ?? [] })}>
                             <Icon icon="solar:notebook-linear" /> 存入笔记
                           </button>
                         )}
@@ -1771,6 +1807,10 @@ function App() {
                       <div className="mx-2 mb-1 mt-1 flex w-fit max-w-[calc(100%-1rem)] items-center gap-2 rounded-lg border border-slate-200 bg-slate-50 px-2 py-1 text-xs dark:border-slate-700 dark:bg-slate-800">
                         <Icon icon="solar:document-text-linear" className="shrink-0 text-base text-slate-500" aria-hidden="true" />
                         <span className="min-w-0 truncate" title={chatAttachment.filename}>{chatAttachment.filename}</span>
+                        {chatAttachment.basis && <span className="shrink-0 text-brand-700 dark:text-brand-400">
+                          {chatAttachment.basis === 'abstract' ? '仅摘要'
+                            : chatAttachment.text.length > 30000 ? 'PDF 前 3 万字' : '临时 PDF'}
+                        </span>}
                         {chatAttachment.inLibrary && <span className="hidden shrink-0 text-slate-500 sm:inline dark:text-slate-400">已入库</span>}
                         {chatAttachment.sourceUrl && <a href={chatAttachment.sourceUrl} target="_blank" rel="noreferrer"
                           className="shrink-0 text-brand-600 underline dark:text-brand-400">来源</a>}
@@ -2453,11 +2493,8 @@ function App() {
 
       <OnlinePaperSearch key={onlineQuery} initialQuery={onlineQuery}
         open={onlinePaperSearchOpen} onClose={() => setOnlinePaperSearchOpen(false)}
-        onAttach={attachment => { setChatAttachment(attachment); setActiveTab('ask'); }}
-        onImport={() => {
-          setLibraryRefresh(value => value + 1);
-          void getDocuments().then(setDocuments).catch(() => {});
-        }} />
+        chatBusy={historyLoading || isLoading}
+        onAttach={activeTab === 'research' ? startPaperReading : attachOnlinePaper} onImport={refreshAfterOnlineImport} />
       {noteDraft && <NoteEditor draft={noteDraft} onClose={() => setNoteDraft(null)}
         onSaved={() => {
           setNoteDraft(null);
@@ -2715,9 +2752,9 @@ function App() {
                   <React.Suspense fallback={<p role="status">正在加载图表解读…</p>}>
                     <VisualReading key={selectedDocument.id + activePdfVersionId}
                       documentId={selectedDocument.id} versionId={activePdfVersionId}
-                      onPreview={selectSectionPassage} onSaveNote={(body, sources) => setNoteDraft({
+                      onPreview={selectSectionPassage} onSaveNote={(body, sources, status) => setNoteDraft({
                         kind: 'visual', title: '图表解读 · ' + selectedDocument.metadata.filename,
-                        body, sources,
+                        body, sources, ...status,
                       })} />
                   </React.Suspense>
                 ) : !smartReading && !documentViewLoading && viewerPanel === 'profile' && activePdfVersionId ? (

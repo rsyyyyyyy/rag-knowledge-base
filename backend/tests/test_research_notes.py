@@ -34,6 +34,22 @@ class NotesTest(TestCase):
         self.assertFalse(second.list("%", "", 0, 10)["notes"])
         self.assertFalse(second.list("", "manual", 0, 10)["notes"])
 
+    def test_answer_note_keeps_visual_outlines_and_text_citations_on_edit(self):
+        base = dict(id="d", filename="paper.pdf", version_id="v1", document_version_id="v1")
+        table = dict(base, citation_number=1, page_index=5, excerpt="表 1", rects=[[0.1, 0.2, 0.9, 0.4]],
+                     object_id="obj-1", object_kind="table", object_label="表 1",
+                     object_format="markdown", citation_precision="fragment", preview_outline=True)
+        text = dict(base, citation_number=2, page_index=10, excerpt="正文", rects=[[0.1, 0.1, 0.4, 0.2]],
+                    page_check="review_layout", citation_precision="quote")
+        refs = [table, text]
+        saved = self.notes.save(NoteDraft(title="成本", kind="answer", sources=refs,
+                                          body="生成成本 [1](#evidence-1)，评估费用 [2](#evidence-2)"))
+        reopened = self.notes.get(saved["id"])
+        self.assertEqual(reopened["sources"], refs)
+        edit = NoteEdit(**{**reopened, "title": "费用对比"})
+        self.notes.save(edit, saved["id"])
+        self.assertEqual(self.notes.get(saved["id"])["sources"], refs)
+
     def test_update_and_delete_check_revision(self):
         saved = self.notes.save(NoteDraft(title="a", body="b"))
         key = saved["id"]
@@ -52,7 +68,9 @@ class NotesTest(TestCase):
 
     def test_reject_unsafe_or_ambiguous_evidence(self):
         src = dict(id="a", filename="a.pdf", citation_number=1)
-        for refs in [[src, src], [dict(src, rects=[[1, 0, 0, 1]])], [dict(src, sourceUrl="javascript:alert(0)")]]:
+        for refs in [[src, src], [dict(src, rects=[[1, 0, 0, 1]])], [dict(src, sourceUrl="javascript:alert(0)")],
+                     [dict(src, object_kind="unknown")], [dict(src, object_label="a" * 513)],
+                     [dict(src, page_check="verified")]]:
             with self.assertRaises(ValidationError):
                 NoteDraft(title="t", body="b", sources=refs)
         with self.assertRaises(ValidationError):

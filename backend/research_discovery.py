@@ -13,7 +13,7 @@ from fastapi import APIRouter
 from pydantic import BaseModel, Field
 
 from evidence_grounding import quote_span
-from metadata_enrichment import DOI, normalize_doi
+from metadata_enrichment import normalize_doi
 from search_text import normalized, terms
 
 
@@ -34,6 +34,11 @@ class DiscoveryRequest(BaseModel):
     mode: Literal["graph", "recommendations"] = "graph"
     document_ids: list[str] | None = Field(default=None, max_length=MAX_PAPERS)
     interests: str = Field(default="", max_length=320)
+    seed_id: str | None = Field(default=None, min_length=1, max_length=160)
+
+
+class BibliographyRequest(BaseModel):
+    document_ids: list[str] = Field(min_length=1, max_length=6)
 
 
 def _tokens(text):
@@ -187,104 +192,6 @@ def _shared_terms(db, papers, versions):
             yield {"from": a, "to": b, "kind": "shared", "details": names, "examples": proof, "weight": 0.45}
 
 
-def _references(db, papers, versions):
-    # Conservative matching: a unique DOI or full substantial title inside an
-    # explicit references section. Similarity and shared authors never imply citation.
-    targets = defaultdict(list)
-    for p in papers:
-        if p["doi"]:
-            targets[p["doi"]].append(p["id"])
-        title = " ".join(re.findall(r"[^\W_]+", normalized(p["title"])))
-        if len(title) >= 20 or len(re.findall(r"[\u3400-\u9fff]", title)) >= 10:
-            targets[title].append(p["id"])
-    unique = {key: ids[0] for key, ids in targets.items() if len(ids) == 1}
-    titles = {key: target for key, target in unique.items() if not DOI.fullmatch(key)}
-    if not unique:
-        return
-    for paper in papers:
-        source = paper["id"]
-        version, generation = versions[source]
-        seen = {source}
-        # Avoid reading the huge word-coordinate JSON until an actual match.
-        rows = db.execute("""
-            SELECT c.id,c.content,s.title FROM indexed_chunks c
-            LEFT JOIN section_passages p ON p.chunk_id=c.id AND p.generation=c.generation
-            LEFT JOIN document_sections s ON p.section_id=s.id AND s.generation=c.generation
-            WHERE c.generation=? ORDER BY c.rowid DESC LIMIT 100
-        """, (generation,)).fetchall()
-        in_refs = False
-        for chunk_id, content, section in reversed(rows):
-            heading = REFERENCE.search(content)
-            if heading or REFERENCE.fullmatch(section or ""):
-                in_refs = True
-            if not in_refs:
-                continue
-            text = content[heading.end():] if heading else content
-            end = AFTER_REFERENCE.search(text)
-            if end:
-                in_refs = False
-                text = text[:end.start()]
-            matches = [(unique.get(normalize_doi(m[0])), "DOI", m[0]) for m in DOI.finditer(text)]
-            words = list(re.finditer(r"[^\W_]+", text))
-            canonical = " ".join(normalized(m[0]) for m in words)
-            for title, target in titles.items():
-                if target in seen:
-                    continue
-                pos = (" " + canonical + " ").find(" " + title + " ")
-                if pos >= 0:
-                    first = canonical[:pos].count(" ")
-                    last = first + title.count(" ")
-                    matches.append((target, "完整题名", text[words[first].start():words[last].end()]))
-            for target, method, quote in matches:
-                if not target or target in seen:
-                    continue
-                row = db.execute("SELECT id,content,metadata FROM indexed_chunks WHERE id=?", (chunk_id,)).fetchone()
-                proof = _reference_source(paper, version, row, quote)
-                if proof:
-                    seen.add(target)
-                    yield {"from": source, "to": target, "kind": "citation",
-                           "details": [method], "proof": proof}
-
-
-def _recommend(papers, vectors, edges, interests):
-    by_id = {p["id"]: p for p in papers}
-    seen = [p["id"] for p in papers if p["read"]][:8]
-    favorites = [p["id"] for p in papers if p["favorite"]][:12]
-    seeds = {key: 1 / (1 + i / 4) for i, key in enumerate(seen)}
-    seeds.update({key: 1.2 for key in favorites})
-    profile = Counter()
-    for key, weight in seeds.items():
-        for word, value in vectors[key].items():
-            profile[word] += value * weight
-    interest_terms = set(_tokens(interests))
-    scores, reasons = Counter(), defaultdict(list)
-    for key, vector in vectors.items():
-        matches = sorted(interest_terms & vector.keys(), key=vector.get, reverse=True)
-        if matches:
-            scores[key] += 2 + sum(vector[t] for t in matches)
-            reasons[key].append("研究兴趣匹配 · " + "、".join(matches[:4]))
-    for link in edges:
-        for origin, target in [(link["from"], link["to"]), (link["to"], link["from"])]:
-            if origin not in seeds:
-                continue
-            kind = link["kind"]
-            weight = 0.75 if kind == "citation" else 0.35 if kind == "author" else link["weight"]
-            scores[target] += weight * seeds[origin] / math.sqrt(len(seeds))
-            if len(reasons[target]) >= 3:
-                continue
-            relation = {"citation": "被其引用" if origin == link["from"] else "引用了它",
-                        "author": "同名作者", "topic": "共同主题", "shared": "共同术语"}[kind]
-            label = "收藏" if origin in favorites else "最近阅读"
-            reasons[target].append(
-                f"{label}《{by_id[origin]['title'][:60]}》 · {relation} · " + "、".join(link["details"][:3]))
-    for p in papers:
-        if p["id"] in scores and (p["read"] or p["favorite"]):
-            scores[p["id"]] *= 0.5
-    ranked = [{"id": k, "reasons": reasons[k]} for k, _ in scores.most_common(12)]
-    return {"recommendations": ranked, "profile": [word for word, _ in profile.most_common(6)],
-            "recent": len(seen), "favorites": len(favorites)}
-
-
 def discover(catalog, request, collection=None):
     selected = None if request.document_ids is None else set(request.document_ids)
     with catalog.connect() as db:
@@ -298,7 +205,19 @@ def discover(catalog, request, collection=None):
         ]
         docs.sort(key=lambda d: d[1].get("last_accessed_at") or d[1].get("uploaded_at") or "", reverse=True)
         # Favor explicit signals when the library is larger than the request budget.
-        subset = sorted(docs, key=lambda d: not d[1].get("is_favorite"))[:MAX_PAPERS]
+        if request.mode == "recommendations" and len(docs) > MAX_PAPERS:
+            words = set(_tokens(request.interests))
+
+            def priority(doc):
+                key, info = doc[:2]
+                fields = [info.get("title") or "", info.get("filename") or "", *_list(info.get("tags"))]
+                hits = len(words.intersection(_tokens(" ".join(fields)))) if words else 0
+                return (key != request.seed_id, -hits, not info.get("is_favorite"))
+        else:
+            def priority(doc):
+                return not doc[1].get("is_favorite")
+
+        subset = sorted(docs, key=priority)[:MAX_PAPERS]
         retained = {d[0] for d in subset}
         papers, abstracts, versions = [], {}, {}
         for doc_id, meta, version, generation in docs:
@@ -310,21 +229,26 @@ def discover(catalog, request, collection=None):
                 "SELECT content FROM indexed_chunks WHERE generation=? ORDER BY rowid LIMIT 3", (generation,)
             ))
             abstracts[doc_id] = REFERENCE.split(abstracts[doc_id], maxsplit=1)[0]
-        citations = list(_references(db, papers, versions))
+        from graph_bibliography import direct_citations
+        citations = list(direct_citations(db, papers, versions, getattr(catalog, "directory", None),
+                                          {doc for doc, meta, *_ in docs if meta.get("title")}))
         shared = list(_shared_terms(db, papers, versions))
+        from graph_entities import extract_entities
+        from graph_insights import cached_insights, vector_samples
+        for paper in papers:
+            paper["version_id"] = versions[paper["id"]][0]
+        insights, relations = cached_insights(db, versions)
+        entities, links = extract_entities(db, papers, versions, insights)
         if request.mode == "graph":
-            from graph_entities import extract_entities
-            from graph_insights import cached_insights, vector_samples
-            for paper in papers:
-                paper["version_id"] = versions[paper["id"]][0]
-            entities, links = extract_entities(db, papers, versions)
-            insights, relations = cached_insights(db, versions)
             samples = vector_samples(db, versions) if collection is not None else {}
+    from graph_page_checks import check_graph_pages
+    check_graph_pages(getattr(catalog, "directory", None), papers, links)
     vectors = _weights(papers, abstracts)
     edges = citations + shared + list(_relations(papers, vectors))
     report = {"papers": papers, "available": len(docs)}
     if request.mode == "recommendations":
-        report.update(_recommend(papers, vectors, edges, request.interests))
+        from paper_recommendations import rank_papers
+        report.update(rank_papers(papers, vectors, edges, entities, links, request.interests, request.seed_id, _tokens))
     else:
         from graph_insights import semantic_relations
         edges.extend(relations)
@@ -345,5 +269,37 @@ def create_discovery_router(catalog, collection=None):
     @router.post("/discovery")
     def discovery(request: DiscoveryRequest):
         return discover(catalog, request, collection)
+
+    @router.post("/discovery/bibliography")
+    def paper_citations(request: BibliographyRequest):
+        from fastapi import HTTPException
+        from graph_bibliography import bibliography
+        ids = request.document_ids
+        if len(set(ids)) != len(ids) or any(not key.strip() or len(key) > 160 for key in ids):
+            raise HTTPException(422, "请选择 1–6 篇不同的库内论文。")
+        result = bibliography(catalog, ids)
+        if {p["id"] for p in result["papers"]} != set(ids):
+            raise HTTPException(409, "文献已移除或索引正在更新，请刷新图谱。")
+        return result
+
+    from citation_discovery import CitationRequest, citation_list
+
+    @router.post("/discovery/citations")
+    def citation_records(request: CitationRequest):
+        return citation_list(catalog, request)
+
+    from graph_expand import ExpandRequest, LookupRequest, expand, lookup_paper, preview
+
+    @router.post("/discovery/lookup")
+    def identify_paper(request: LookupRequest):
+        return lookup_paper(request)
+
+    @router.post("/discovery/plan")
+    def plan_paper_search(request: ExpandRequest):
+        return preview(catalog, request)
+
+    @router.post("/discovery/expand")
+    def expand_papers(request: ExpandRequest):
+        return expand(catalog, request)
 
     return router

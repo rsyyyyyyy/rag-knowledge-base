@@ -9,6 +9,7 @@ from fastapi import APIRouter, HTTPException
 import numpy as np
 from pydantic import BaseModel, Field
 
+from claim_checks import supported
 from model_completion import complete, generation_error
 from research_discovery import _reference_source, _paper, REFERENCE
 
@@ -84,9 +85,13 @@ def cached_insights(db, versions):
             continue
         item = json.loads(payload)
         if origin == peer:
+            if not supported(item.get("text", ""), [(item.get("proof") or {}).get("excerpt", "")]):
+                continue
             notes[by_generation[origin]].append(item)
         else:
-            edges.append(item)
+            evidence = [e.get("excerpt", "") for e in item.get("examples", [])]
+            if evidence and all(supported(detail, evidence) for detail in item.get("details", [])):
+                edges.append(item)
     return dict(notes), edges
 
 
@@ -167,7 +172,7 @@ def _verified(db, raw, papers, versions, chunks):
             if not source:
                 break
             proof.append(source)
-        if len(proof) != len(refs):
+        if len(proof) != len(refs) or not supported(text, [p["excerpt"] for p in proof]):
             continue
         origin, peer = proof[0]["id"], proof[-1]["id"]
         if pair:
@@ -178,7 +183,7 @@ def _verified(db, raw, papers, versions, chunks):
             names = {papers[peer]["filename"].rsplit(".", 1)[0], title.split(":")[0].strip()}
             names.update(re.findall(r"(?:we (?:propose|introduce|present)|our (?:method|model)|本文提出)\s*([A-Z][A-Za-z0-9-]{2,20})\b",
                                     proof[-1]["excerpt"]))
-            names -= {"ACC", "WF1", "F1", "PDF", "BERT", "MIntRec", "MIntRec2.0", "ImageNet"}
+            names -= {"ACC", "WF1", "F1", "PDF", "DOI", "AUC", "RMSE", "MAE"}
             if not any(re.fullmatch(r"[A-Z][A-Za-z0-9-]{2,20}", name)
                        and re.search("[A-Z].*[A-Z]", name)
                        and all(re.search(r"(?<!\w)" + re.escape(name) + r"(?!\w)", s["excerpt"]) for s in proof)
@@ -192,6 +197,7 @@ def _verified(db, raw, papers, versions, chunks):
             entry = {"from": origin, "to": peer, "kind": kind, "details": [text], "examples": proof}
         else:
             entry = {"kind": kind, "text": text, "proof": proof[0]}
+        entry["verification"] = "source_linked_review_required"
         kept[versions[origin][1], versions[peer][1], kind] = entry
     return kept
 

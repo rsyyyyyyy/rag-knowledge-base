@@ -61,6 +61,8 @@ from outline import outline_for_document
 from annotations import AnnotationStore
 from research_notes import ResearchNotes, create_notes_router
 from research_synthesis import create_synthesis_router
+from academic_writing import create_writing_router
+from experiment_import import router as experiment_router
 from research_discovery import create_discovery_router
 from graph_qa import create_graph_qa_router
 from graph_insights import create_insights_router
@@ -513,6 +515,8 @@ def _uploaded_pdf(version_id: str) -> Path | None:
 
 
 app.include_router(create_notes_router(research_notes))
+app.include_router(experiment_router)
+app.include_router(create_writing_router(knowledge_search, lambda: get_deepseek_client(timeout=150.0), lambda: DEEPSEEK_MODEL))
 app.include_router(create_synthesis_router(knowledge_search, lambda: get_deepseek_client(timeout=150.0), DEEPSEEK_MODEL))
 app.include_router(create_discovery_router(catalog, collection))
 app.include_router(create_graph_qa_router(catalog, lambda: get_deepseek_client(timeout=90.0), lambda: DEEPSEEK_MODEL))
@@ -588,7 +592,9 @@ def document_status(doc: dict, snapshot=None) -> dict:
     metadata = dict(doc["metadata"])
     if snapshot is None:
         snapshot = ingest_store.status_snapshot(doc["id"])
-    path, size, job_id, status, error = snapshot.get(doc["id"], (None,) * 5)
+    path, size, job_id, status, error, *version = snapshot.get(doc["id"], (None,) * 5)
+    if version:
+        metadata["version_id"] = version[0]
     metadata["searchable"] = path is not None
     if path:
         metadata["size"] = size

@@ -75,6 +75,19 @@ class VisualReadingTest(TestCase):
         self.assertIsInstance(prompt, str)
         self.assertNotIn("Unrelated", prompt)
 
+    def test_detected_table_rechecks_wrong_numbers_and_keeps_its_crop_link(self):
+        regions = self.discover("trial", self.version)["regions"]
+        table = next(hit for hit in regions if hit["kind"] == "table")
+        self.client.chat.completions.create.return_value.choices[0].message.content = (
+            "本方法为 40%，下降 49.2 个百分点。【证据1】"
+        )
+        reply = self.ask("trial", self.request(rect=table["rect"], kind="table"))
+        self.assertNotIn("40%", reply["answer"])
+        self.assertIn("94.1 − 89.2 = 4.9", reply["answer"])
+        self.assertIn("[1](#evidence-1)", reply["answer"])
+        self.assertIn("已移除", reply["warning"])
+        self.assertEqual(reply["sources"][0]["rects"], [table["rect"]])
+
     def test_actual_jpeg_render_and_vision_message_contain_only_crop(self):
         with Image.open(io.BytesIO(self.preview("trial", self.version, 0).body)) as preview:
             self.assertAlmostEqual(preview.width / preview.height, 650 / 800, places=2)
